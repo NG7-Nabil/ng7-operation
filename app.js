@@ -13,7 +13,13 @@
   try { saved = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch (e) { saved = null; }
   var sim = L.createSim(saved && saved.sim ? saved.sim : null);
   var settings = { sound: !!(saved && saved.settings && saved.settings.sound),
-    tutorialSeen: !!(saved && saved.settings && saved.settings.tutorialSeen) };
+    tutorialSeen: !!(saved && saved.settings && saved.settings.tutorialSeen),
+    aimSens: Math.max(0.4, Math.min(2.5,
+      (saved && saved.settings && +saved.settings.aimSens) || 1)),
+    gyroOn: !!(saved && saved.settings && saved.settings.gyroOn),
+    gyroSens: Math.max(0.4, Math.min(2.5,
+      (saved && saved.settings && +saved.settings.gyroSens) || 1)),
+    layout: (saved && saved.settings && saved.settings.layout) || null };
   var started = false;
   /* Phase 1 Commander Foundation: real physics + foot-plant gait */
   var physics = window.NG7OP_PHYSICS.createPhysics(L, sim.pos);
@@ -617,17 +623,42 @@
     if (height != null) inspect.height = height;
     if (inspect.on) camera.layers.enable(2); else camera.layers.disable(2);
   }
+  /* v4 viewmodel state: sprint run-carry blend (~0.25s) + look sway
+     lag (weapon trails the turn, then settles — Delta Force feel) */
+  var sprintK = 0, swayYaw = 0, swayPitch = 0, prevLook = null;
   function updateCharacter(dt) {
     var gs = gait.update(dt, sim.pos, sim.vel, look.yaw);
     gs.events.forEach(function (e) {
       if (e.type === 'touchdown') { footstepCount++; footstep(e.speed); }
     });
     fpOffset += ((inspect.on ? 0 : 0.30) - fpOffset) * Math.min(1, dt * 6);
+    var sprintTarget = (!inspect.on && sim.gait === 'jog' &&
+      (sim.mode === 'moving' || sim.mode === 'manual') && sim.speed > 3.0) ? 1 : 0;
+    sprintK += Math.max(-dt / 0.25, Math.min(dt / 0.25, sprintTarget - sprintK));
+    if (prevLook && dt > 0.0001) {
+      var vyaw = (look.yaw - prevLook.yaw) / dt;
+      var vpitch = (look.pitch - prevLook.pitch) / dt;
+      var tYaw = Math.max(-0.09, Math.min(0.09, -vyaw * 0.028));
+      var tPitch = Math.max(-0.07, Math.min(0.07, -vpitch * 0.022));
+      var kSway = Math.min(1, dt * 7);
+      swayYaw += (tYaw - swayYaw) * kSway;
+      swayPitch += (tPitch - swayPitch) * kSway;
+    }
+    prevLook = { yaw: look.yaw, pitch: look.pitch };
+    /* wall clearance: pull the viewmodel back near obstacles */
+    var ahead = { x: sim.pos.x + Math.sin(look.yaw) * 1.0,
+                  z: sim.pos.z + Math.cos(look.yaw) * 1.0 };
+    var ahead0 = { x: ahead.x, z: ahead.z };
+    L.resolveCollision(ahead, 0.22);
+    var weaponPull = Math.max(0, Math.min(1,
+      Math.hypot(ahead.x - ahead0.x, ahead.z - ahead0.z) / 0.55));
     character.pose({
       pos: sim.pos, facing: look.yaw, hipYaw: gs.hipYaw, feet: gs.feet,
       offsetBack: fpOffset,
       bob: gs.bob, roll: gs.roll, lean: gs.lean, vel: sim.vel,
-      lookPitch: look.pitch, time: performance.now() / 1000
+      lookPitch: look.pitch, time: performance.now() / 1000,
+      sprintK: sprintK, swayYaw: swayYaw, swayPitch: swayPitch,
+      weaponPull: weaponPull
     });
     return gs;
   }
@@ -709,6 +740,7 @@
 
   function statusText() {
     if (sim.paused) return 'متوقف مؤقتًا';
+    if (sim.mode === 'manual') return 'تحكم يدوي';
     if (sim.mode === 'moving') return 'يتحرك';
     if (sim.mode === 'halted') return 'متوقف بأمر';
     return 'ثابت';
@@ -789,9 +821,24 @@
       html += '<button class="row-btn" data-act="unpause"><span>استئناف العملية<span class="code">RESUME</span></span><small></small></button>';
       html += '<button class="row-btn" data-act="inspect"><span>فحص الشخصية<span class="code">INSPECT CHARACTER</span></span><small>' +
         (inspect.on ? 'يعمل — اضغط للإيقاف' : 'عرض خارجي') + '</small></button>';
+      html += '<button class="row-btn" data-act="layout"><span>تعديل مكان الأزرار<span class="code">HUD LAYOUT</span></span><small>سحب + تكبير/تصغير</small></button>';
       html += '<button class="row-btn" data-act="tutorial"><span>طريقة اللعب<span class="code">HOW TO PLAY</span></span><small>3 خطوات</small></button>';
       html += '<button class="row-btn" data-act="sound"><span>الصوت: ' + (settings.sound ? 'يعمل' : 'صامت') +
         '<span class="code">SOUND</span></span><small>نقرات وخطوات فقط</small></button>';
+      html += '<div class="sens-row"><label for="sens-slider">حساسية النظر' +
+        '<span class="code">AIM SENSITIVITY</span></label>' +
+        '<div class="sens-ctl"><input id="sens-slider" type="range" min="0.4" max="2.5" step="0.05" value="' +
+        settings.aimSens + '"><b id="sens-val">' + settings.aimSens.toFixed(2) + '×</b></div></div>';
+      html += '<button class="row-btn" data-act="gyro"><span>الجيروسكوب: ' +
+        (settings.gyroOn ? 'يعمل' : 'متوقف') +
+        '<span class="code">GYROSCOPE AIM</span></span><small>حرّك هاتفك للنظر</small></button>';
+      html += '<button class="row-btn" data-act="gyro-cal" ' + (settings.gyroOn ? '' : 'disabled') +
+        '><span>معايرة الجيروسكوب<span class="code">CALIBRATE</span></span><small>' +
+        (settings.gyroOn ? 'تصفير الاتجاه الحالي' : 'شغّله أولًا') + '</small></button>';
+      html += '<div class="sens-row"><label for="gyro-sens-slider">حساسية الجيروسكوب' +
+        '<span class="code">GYRO SENSITIVITY</span></label>' +
+        '<div class="sens-ctl"><input id="gyro-sens-slider" type="range" min="0.4" max="2.5" step="0.05" value="' +
+        settings.gyroSens + '"><b id="gyro-sens-val">' + settings.gyroSens.toFixed(2) + '×</b></div></div>';
       html += '<p class="info-line">جودة العرض الحالية: <b>' + QUALITY[qualityStep].label + '</b>' +
         ' (تتكيف تلقائيًا لحماية سلاسة الإطارات) · ' + fpsNow.toFixed(0) + ' FPS</p>';
       html += '<button class="row-btn" data-act="restart"><span>إعادة العملية من الصفر<span class="code">RESTART</span></span><small></small></button>';
@@ -828,6 +875,19 @@
   $('#sheet-close').addEventListener('click', closePanel);
   $('#sheet-scrim').addEventListener('pointerdown', function () { closePanel(); });
 
+  $('#sheet-body').addEventListener('input', function (ev) {
+    if (ev.target.id === 'sens-slider') {
+      settings.aimSens = Math.max(0.4, Math.min(2.5, +ev.target.value || 1));
+      var val = $('#sens-val');
+      if (val) val.textContent = settings.aimSens.toFixed(2) + '×';
+      save(); /* live-applies to drag look immediately */
+    } else if (ev.target.id === 'gyro-sens-slider') {
+      settings.gyroSens = Math.max(0.4, Math.min(2.5, +ev.target.value || 1));
+      var gval = $('#gyro-sens-val');
+      if (gval) gval.textContent = settings.gyroSens.toFixed(2) + '×';
+      save();
+    }
+  });
   $('#sheet-body').addEventListener('click', function (ev) {
     var navBtn = ev.target.closest('[data-nav]');
     if (navBtn) {
@@ -840,6 +900,7 @@
     var act = btn.dataset.act;
     click();
     if (act === 'face') { faceWalkDirection(); closePanel(); }
+    else if (act === 'layout') { closePanel(); startLayoutEditor(); }
     else if (act === 'tutorial') { closePanel(); showTutorial(); }
     else if (act === 'inspect') { setInspect(!inspect.on); closePanel(); }
     else if (act === 'halt') { sim.halt(); renderPanel('command'); }
@@ -847,7 +908,15 @@
     else if (act === 'gait') { sim.toggleGait(); renderPanel('command'); }
     else if (act === 'return') { sim.returnToStart(); refreshPathLine(); closePanel(); }
     else if (act === 'unpause') { closePanel(); }
-    else if (act === 'sound') {
+    else if (act === 'gyro') {
+      settings.gyroOn = !settings.gyroOn;
+      save();
+      if (settings.gyroOn) enableGyro(); else { gyroStop(); toast('توقف الجيروسكوب'); }
+      renderPanel('pause');
+    } else if (act === 'gyro-cal') {
+      gyro.rebase = true;
+      toast('تمت معايرة الجيروسكوب — هذا اتجاهك الحالي');
+    } else if (act === 'sound') {
       settings.sound = !settings.sound;
       if (settings.sound) ensureAudio();
       save(); renderPanel('pause');
@@ -1012,11 +1081,13 @@
   var drag = null;
   var lastTapDebug = null;
   canvas.addEventListener('pointerdown', function (ev) {
-    drag = { x: ev.clientX, y: ev.clientY, t: performance.now(), moved: 0 };
-    canvas.setPointerCapture(ev.pointerId);
+    if (drag) return; /* second finger may be on the joystick */
+    drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, t: performance.now(), moved: 0 };
+    gyro.rebase = true; /* touch wins; gyro re-baselines after drag */
+    try { canvas.setPointerCapture(ev.pointerId); } catch (e) {}
   });
   canvas.addEventListener('pointermove', function (ev) {
-    if (!drag) return;
+    if (!drag || ev.pointerId !== drag.id) return;
     var dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
     drag.moved += Math.abs(dx) + Math.abs(dy);
     drag.x = ev.clientX; drag.y = ev.clientY;
@@ -1029,12 +1100,12 @@
       inspect.height = Math.max(0.4, Math.min(3.2, inspect.height + dy * 0.01));
       return;
     }
-    look.yaw -= dx * 0.0042;
-    look.pitch -= dy * 0.0034;
+    look.yaw -= dx * 0.0042 * settings.aimSens;
+    look.pitch -= dy * 0.0034 * settings.aimSens;
     look.pitch = Math.max(-1.40, Math.min(1.22, look.pitch)); /* -80deg down: see your legs */
   });
   canvas.addEventListener('pointerup', function (ev) {
-    if (!drag) return;
+    if (!drag || ev.pointerId !== drag.id) return;
     var wasTap = drag.moved < 14 && performance.now() - drag.t < 1000;
     lastTapDebug = { moved: drag.moved, dt: Math.round(performance.now() - drag.t), wasTap: wasTap };
     drag = null;
@@ -1055,7 +1126,262 @@
       lastTapDebug.planReason = plan.reason || null;
     }
   });
-  canvas.addEventListener('pointercancel', function () { drag = null; });
+  canvas.addEventListener('pointercancel', function (ev) {
+    if (drag && ev.pointerId === drag.id) drag = null;
+  });
+
+  /* ---------------- Virtual joystick (left thumb) ---------------------
+     Fine manual movement for tight places. Multi-touch: its own
+     pointerId, look drag on the canvas works simultaneously.
+     Touching it cancels auto-destination (COMMS says so honestly);
+     release = smooth stop through physics decel. */
+  var joy = { id: null, x: 0, z: 0 };
+  var joyEl = $('#joystick'), joyKnob = $('#joy-knob');
+  function joySet(ev) {
+    var r = joyEl.getBoundingClientRect();
+    var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    var dx = ev.clientX - cx, dy = ev.clientY - cy;
+    var maxR = 40;
+    var d = Math.hypot(dx, dy);
+    if (d > maxR) { dx = dx / d * maxR; dy = dy / d * maxR; d = maxR; }
+    joyKnob.style.transform = 'translate(calc(-50% + ' + dx + 'px), calc(-50% + ' + dy + 'px))';
+    var mag = d / maxR;
+    var dead = 0.12;
+    if (mag <= dead) { joy.x = 0; joy.z = 0; }
+    else {
+      var scaled = (mag - dead) / (1 - dead);
+      joy.x = dx / maxR / mag * scaled;   /* right + */
+      joy.z = -dy / maxR / mag * scaled;  /* up = forward + */
+    }
+    sim.setManual(joy.x, joy.z);
+    drainEvents(); refreshPathLine(); refreshHint();
+  }
+  function joyRelease() {
+    joy.id = null; joy.x = 0; joy.z = 0;
+    joyEl.classList.remove('active');
+    joyKnob.style.transform = 'translate(-50%,-50%)';
+    sim.setManual(0, 0);
+    refreshHint();
+  }
+  joyEl.addEventListener('pointerdown', function (ev) {
+    if (joy.id !== null || !started || openPanelName || layoutEdit.on) return;
+    joy.id = ev.pointerId;
+    joyEl.classList.add('active');
+    try { joyEl.setPointerCapture(ev.pointerId); } catch (e) {}
+    ev.preventDefault();
+    joySet(ev);
+  });
+  joyEl.addEventListener('pointermove', function (ev) {
+    if (ev.pointerId === joy.id) joySet(ev);
+  });
+  joyEl.addEventListener('pointerup', function (ev) {
+    if (ev.pointerId === joy.id) joyRelease();
+  });
+  joyEl.addEventListener('pointercancel', function (ev) {
+    if (ev.pointerId === joy.id) joyRelease();
+  });
+
+  /* ---------------- HUD layout editor (v4) ----------------------------
+     Drag any command button / joystick, resize selected 0.7-1.5x,
+     reset to default, save persists (fractions of screen so it
+     survives size changes) and applies immediately. */
+  var layoutEdit = { on: false, work: null, sel: null, drag: null };
+  function layoutElements() {
+    var els = [{ key: 'joystick', el: joyEl, name: 'عصا الحركة', base: 128 }];
+    document.querySelectorAll('#command-bar button').forEach(function (b) {
+      els.push({ key: b.dataset.panel, el: b,
+        name: b.querySelector('span').textContent, base: 76 });
+    });
+    return els;
+  }
+  function snapshotLayout() {
+    var out = {};
+    layoutElements().forEach(function (it) {
+      var r = it.el.getBoundingClientRect();
+      out[it.key] = { fx: r.left / window.innerWidth, fy: r.top / window.innerHeight,
+        s: (settings.layout && settings.layout[it.key] && settings.layout[it.key].s) || 1 };
+    });
+    return out;
+  }
+  function applyLayout(layout) {
+    var bar = $('#command-bar');
+    if (!layout) {
+      bar.classList.remove('custom-layout');
+      layoutElements().forEach(function (it) {
+        it.el.style.cssText = '';
+        if (it.key !== 'joystick') {
+          var sp = it.el.querySelector('span'); if (sp) sp.style.fontSize = '';
+        }
+      });
+      joyKnob.style.width = ''; joyKnob.style.height = '';
+      return;
+    }
+    bar.classList.add('custom-layout');
+    layoutElements().forEach(function (it) {
+      var L2 = layout[it.key]; if (!L2) return;
+      var sc = Math.max(0.7, Math.min(1.5, L2.s || 1));
+      var w = it.base * sc;
+      var h = it.key === 'joystick' ? 128 * sc : 66 * sc;
+      var x = Math.max(0, Math.min(window.innerWidth - w, L2.fx * window.innerWidth));
+      var y = Math.max(0, Math.min(window.innerHeight - h, L2.fy * window.innerHeight));
+      it.el.style.position = 'fixed';
+      it.el.style.left = x + 'px'; it.el.style.top = y + 'px';
+      it.el.style.right = 'auto'; it.el.style.bottom = 'auto';
+      it.el.style.width = w + 'px';
+      if (it.key === 'joystick') {
+        it.el.style.height = h + 'px';
+        joyKnob.style.width = (56 * sc) + 'px';
+        joyKnob.style.height = (56 * sc) + 'px';
+      } else {
+        it.el.style.minHeight = h + 'px';
+        var sp2 = it.el.querySelector('span');
+        if (sp2) sp2.style.fontSize = (14 * sc) + 'px';
+      }
+    });
+  }
+  function selectLayoutItem(it) {
+    layoutEdit.sel = it;
+    layoutElements().forEach(function (o) {
+      o.el.classList.toggle('layout-selected', o === it);
+    });
+    var sc = layoutEdit.work[it.key].s || 1;
+    $('#layout-sel').textContent = it.name + ' · ' + sc.toFixed(1) + '×';
+  }
+  function startLayoutEditor() {
+    layoutEdit.on = true;
+    layoutEdit.work = settings.layout
+      ? JSON.parse(JSON.stringify(settings.layout)) : snapshotLayout();
+    applyLayout(layoutEdit.work);
+    document.body.classList.add('layout-editing');
+    $('#layout-editor').hidden = false;
+    selectLayoutItem(layoutElements()[3]); /* MOVE preselected */
+    toast('اسحب الأزرار والعصا لمكانها، وكبّر أو صغّر بـ + و −');
+  }
+  function endLayoutEditor() {
+    layoutEdit.on = false; layoutEdit.drag = null;
+    document.body.classList.remove('layout-editing');
+    layoutElements().forEach(function (o) { o.el.classList.remove('layout-selected'); });
+    $('#layout-editor').hidden = true;
+  }
+  layoutElements().forEach(function (it) {
+    it.el.addEventListener('pointerdown', function (ev) {
+      if (!layoutEdit.on) return;
+      ev.preventDefault(); ev.stopPropagation();
+      selectLayoutItem(it);
+      var r = it.el.getBoundingClientRect();
+      layoutEdit.drag = { it: it, id: ev.pointerId,
+        ox: ev.clientX - r.left, oy: ev.clientY - r.top };
+      try { it.el.setPointerCapture(ev.pointerId); } catch (e) {}
+    }, true);
+    it.el.addEventListener('pointermove', function (ev) {
+      var d = layoutEdit.drag;
+      if (!layoutEdit.on || !d || d.it !== it || ev.pointerId !== d.id) return;
+      var L3 = layoutEdit.work[it.key];
+      L3.fx = (ev.clientX - d.ox) / window.innerWidth;
+      L3.fy = (ev.clientY - d.oy) / window.innerHeight;
+      applyLayout(layoutEdit.work);
+    }, true);
+    it.el.addEventListener('pointerup', function (ev) {
+      if (layoutEdit.drag && ev.pointerId === layoutEdit.drag.id) layoutEdit.drag = null;
+    }, true);
+    it.el.addEventListener('click', function (ev) {
+      if (layoutEdit.on) { ev.preventDefault(); ev.stopPropagation(); }
+    }, true);
+  });
+  function resizeSelected(delta) {
+    if (!layoutEdit.sel) return;
+    var L4 = layoutEdit.work[layoutEdit.sel.key];
+    L4.s = Math.round(Math.max(0.7, Math.min(1.5, (L4.s || 1) + delta)) * 10) / 10;
+    applyLayout(layoutEdit.work);
+    selectLayoutItem(layoutEdit.sel);
+  }
+  $('#layout-plus').addEventListener('click', function () { resizeSelected(0.1); });
+  $('#layout-minus').addEventListener('click', function () { resizeSelected(-0.1); });
+  $('#layout-save').addEventListener('click', function () {
+    settings.layout = layoutEdit.work;
+    save();
+    applyLayout(settings.layout);
+    endLayoutEditor();
+    toast('حُفظ ترتيب الأزرار');
+  });
+  $('#layout-cancel').addEventListener('click', function () {
+    applyLayout(settings.layout);
+    endLayoutEditor();
+  });
+  $('#layout-reset').addEventListener('click', function () {
+    settings.layout = null;
+    save();
+    layoutEdit.work = null;
+    applyLayout(null);
+    endLayoutEditor();
+    toast('رجع ترتيب الأزرار الافتراضي');
+  });
+
+  /* ---------------- Gyroscope aim (v4, OFF by default) ----------------
+     Relative mode: incremental alpha/beta deltas add to look, so no
+     compass drift fights the touch drag; drag + calibrate re-baseline
+     (next sensor event is captured, not applied). HTTPS required by
+     the platform; permission requested from the toggle tap where the
+     API exists (iOS/new Chrome), Android Chrome fires directly. */
+  var gyro = { active: false, last: null, rebase: true, smoothA: 0, smoothB: 0 };
+  function gyroHandler(e) {
+    if (e.alpha == null || e.beta == null) return;
+    if (gyro.rebase || !gyro.last) {
+      gyro.last = { alpha: e.alpha, beta: e.beta };
+      gyro.rebase = false;
+      gyro.smoothA = 0; gyro.smoothB = 0;
+      return;
+    }
+    var dA = e.alpha - gyro.last.alpha;
+    while (dA > 180) dA -= 360;
+    while (dA < -180) dA += 360;
+    var dB = e.beta - gyro.last.beta;
+    gyro.last = { alpha: e.alpha, beta: e.beta };
+    if (!started || openPanelName || inspect.on) return; /* tracked, not applied */
+    if (Math.abs(dA) < 0.02) dA = 0; /* tiny deadzone */
+    if (Math.abs(dB) < 0.02) dB = 0;
+    gyro.smoothA += (dA - gyro.smoothA) * 0.55;
+    gyro.smoothB += (dB - gyro.smoothB) * 0.55;
+    var k = Math.PI / 180 * settings.gyroSens;
+    lookAnim = null;
+    look.yaw += gyro.smoothA * k;    /* turn phone right -> view right */
+    look.pitch += gyro.smoothB * k;  /* tilt top away -> look up */
+    look.pitch = Math.max(-1.40, Math.min(1.22, look.pitch));
+  }
+  function gyroStart() {
+    if (gyro.active) return;
+    gyro.active = true;
+    gyro.rebase = true;
+    window.addEventListener('deviceorientation', gyroHandler);
+  }
+  function gyroStop() {
+    gyro.active = false;
+    window.removeEventListener('deviceorientation', gyroHandler);
+  }
+  function gyroUnavailable(msg) {
+    settings.gyroOn = false;
+    gyroStop();
+    save();
+    toast(msg, 4200);
+    if (openPanelName === 'pause') renderPanel('pause');
+  }
+  function enableGyro() {
+    if (typeof window.DeviceOrientationEvent === 'undefined') {
+      gyroUnavailable('الجيروسكوب غير متاح في هذا المتصفح — النظر بالإصبع يعمل كالمعتاد');
+      return;
+    }
+    if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+      DeviceOrientationEvent.requestPermission().then(function (res) {
+        if (res === 'granted') { gyroStart(); toast('الجيروسكوب يعمل — حرّك هاتفك للنظر'); }
+        else gyroUnavailable('رفض المتصفح إذن الجيروسكوب — فعّله من إعدادات الموقع أو العب بالإصبع');
+      }).catch(function () {
+        gyroUnavailable('تعذّر طلب إذن الجيروسكوب — النظر بالإصبع يعمل كالمعتاد');
+      });
+    } else {
+      gyroStart();
+      toast('الجيروسكوب يعمل — حرّك هاتفك للنظر');
+    }
+  }
 
   /* ---------------- Compass + HUD ------------------------------------- */
   var compassCtx = $('#compass').getContext('2d');
@@ -1154,14 +1480,15 @@
     if (openPanelName && PANEL_HINTS[openPanelName]) return PANEL_HINTS[openPanelName];
     if (hintFlash && performance.now() < hintFlash.until) return hintFlash.text;
     if (sim.paused) return 'متوقف مؤقتًا — اضغط «إيقاف» ثم «استئناف العملية»';
+    if (sim.mode === 'manual')
+      return 'تحكم يدوي — اترك العصا للوقوف';
     if (sim.mode === 'moving')
       return 'القائد يتحرك نحو ' + (sim.destination ? sim.destination.name : 'الوجهة') +
-        ' — اسحب للنظر، النظر ما يتحرك وحده';
+        ' — اسحب للنظر';
     if (sim.mode === 'halted') return 'القائد متوقف — اضغط «أوامر» ثم «استئناف التحرك»';
     if (sim.missionDone) return 'اكتملت العملية — تحرّك بحرية بـ«تحرّك» أو أعد من «الأهداف»';
     var obj = sim.currentObjective();
-    return 'اضغط «تحرّك» الأخضر واختر وجهة — القائد يمشي وحده' +
-      (obj ? ' · الهدف: ' + obj.name : '');
+    return '«تحرّك» لوجهة، أو العصا اليسرى بنفسك';
   }
   function refreshHint() {
     var el = $('#hint');
@@ -1238,9 +1565,12 @@
     $('#hud').hidden = false;
     $('#command-bar').hidden = false;
     $('#crosshair').hidden = false;
+    $('#joystick').hidden = false;
+    applyLayout(settings.layout);
     refreshHint();
     if (!settings.tutorialSeen) showTutorial();
     ensureAudio(); click();
+    if (settings.gyroOn) enableGyro(); /* start tap = permission gesture */
     sim.emit('info', 'العملية بدأت — القائد في الميدان. اختر وجهة من MOVE أو الخريطة أو انقر على الأرض');
     drainEvents();
   }
@@ -1306,7 +1636,7 @@
       camera.lookAt(sim.pos.x, sim.pos.y + 0.95, sim.pos.z);
     } else {
       var yaw = look.yaw;
-      var eyeY = sim.pos.y + 1.65 + gait.bob * 0.55;
+      var eyeY = sim.pos.y + 1.65 + gait.bob * 0.38; /* v4: grounded head */
       var camX = sim.pos.x + Math.sin(yaw) * 0.08;
       var camZ = sim.pos.z + Math.cos(yaw) * 0.08;
       /* camera collision: keep the eye out of obstacle AABBs */
@@ -1368,6 +1698,11 @@
         y: sim.pos.y, vel: sim.vel, grounded: physics.grounded,
         groundY: L.groundHeightAt(sim.pos.x, sim.pos.z),
         footsteps: footstepCount, inspect: inspect.on,
+        aimSens: settings.aimSens, sprintK: sprintK,
+        gyroOn: settings.gyroOn, gyroActive: gyro.active, gyroSens: settings.gyroSens,
+        manual: { x: sim.manual.x, z: sim.manual.z, active: sim.manual.active },
+        layout: settings.layout, layoutEditing: layoutEdit.on,
+        bob: gait.bob, duty: gait.duty, stride: gait.stride,
         character: character.debug(),
         feet: gait.feet.map(function (f) { return { side: f.side, planted: f.planted,
           x: f.pos.x, y: f.pos.y, z: f.pos.z }; }),

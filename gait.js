@@ -116,13 +116,18 @@
       lastRoot.x = root.x; lastRoot.z = root.z;
       if (moving) state.phaseDist += groundDist;
 
-      /* stride/duty by speed: walk 2.2 -> jog 4.4 */
+      /* stride/duty by speed: walk 2.2 -> jog 4.4. v4 (Nabil: jog
+         «تقفز وكأنها في الفضاء», tactical walk good): walk values
+         untouched; jog stride capped 2.05->1.60 (higher step
+         frequency), duty 0.46->0.54 (less flight), lower foot lift. */
       var runK = clamp((speed - 2.4) / 1.8, 0, 1);
-      state.duty = 0.66 - 0.20 * runK;
-      state.stride = clamp(0.55 + speed * 0.34, 0.62, 2.05); // per footfall
+      state.runK = runK;
+      state.duty = 0.66 - 0.12 * runK;
+      state.stride = Math.min(clamp(0.55 + speed * 0.34, 0.62, 2.05),
+        1.30 + Math.max(0, speed - 2.4) * 0.15); // per footfall
       var stepTime = moving ? state.stride / speed : 0.4;
       var swingDur = clamp(stepTime * 2 * (1 - state.duty), 0.16, 0.55);
-      var lift = 0.06 + 0.13 * runK + clamp(speed * 0.012, 0, 0.05);
+      var lift = 0.06 + 0.07 * runK + clamp(speed * 0.012, 0, 0.05);
 
       var mvx = moving ? vel.x / speed : Math.sin(state.hipYaw);
       var mvz = moving ? vel.z / speed : Math.cos(state.hipYaw);
@@ -186,9 +191,13 @@
 
       /* vertical bob + lean from gait phase (distance-based) */
       var cyc = state.phaseDist / Math.max(state.stride, 0.01);
-      var amp = clamp(speed / 2.2, 0, 1.6);
+      /* v4: bob amp capped at walk level (was 1.6x at jog = 7.5cm
+         peak-to-peak float); jog coefficients grounded (~3cm pp).
+         Walk bob identical to v3. */
+      var amp = clamp(speed / 2.2, 0, 1);
       state.bob = moving
-        ? (-Math.abs(Math.sin(cyc * Math.PI)) * 0.032 + runK * Math.sin(cyc * Math.PI * 2) * 0.02) * amp
+        ? (-Math.abs(Math.sin(cyc * Math.PI)) * (0.032 - 0.012 * runK) +
+           runK * Math.sin(cyc * Math.PI * 2) * 0.005) * amp
         : Math.sin(performanceNow() * 0.0016) * 0.006; // idle breathing
       state.roll = moving ? Math.sin(cyc * Math.PI) * 0.045 * amp : 0;
       state.lean = clamp(speed * 0.028, 0, 0.14);

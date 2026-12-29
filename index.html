@@ -38,6 +38,19 @@
   <button id="btn-confirm-cancel">إلغاء</button>
 </div>
 
+<!-- Virtual joystick (left thumb): fine manual movement, auto-move stays -->
+<div id="joystick" hidden><div id="joy-knob"></div></div>
+
+<!-- HUD layout editor bar (PAUSE -> تعديل مكان الأزرار) -->
+<div id="layout-editor" hidden>
+  <span id="layout-sel">اسحب أي زر أو العصا لمكانه</span>
+  <button id="layout-minus" aria-label="تصغير">−</button>
+  <button id="layout-plus" aria-label="تكبير">+</button>
+  <button id="layout-reset">إعادة تعيين</button>
+  <button id="layout-save">حفظ</button>
+  <button id="layout-cancel">إلغاء</button>
+</div>
+
 <!-- Contextual hint: always says the next action, never lies about state -->
 <div id="hint" hidden><span id="hint-dot"></span><span id="hint-text"></span></div>
 

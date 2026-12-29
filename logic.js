@@ -396,7 +396,8 @@
       locomotion: { state: 'idle', labelAr: LOCO_LABELS.idle, relDeg: 0, scale: 1 },
       speed: 0,
       gait: 'walk',
-      mode: 'idle',            // idle | moving | halted
+      mode: 'idle',            // idle | moving | halted | manual
+      manual: { x: 0, z: 0, active: false }, // joystick: x=right, z=forward
       paused: false,
       path: null,
       pathIndex: 0,
@@ -451,6 +452,27 @@
       emit('resume', 'استئناف التحرك نحو ' + (sim.destination ? sim.destination.name : 'الوجهة'));
       return true;
     };
+    /* Virtual joystick (Nabil v4: fine control in tight places;
+       auto destination movement stays). Vector is facing-relative:
+       x = strafe right, z = forward, magnitude 0..1 = speed fraction
+       of the current walk/jog mode. Touching it cancels auto-move. */
+    sim.setManual = function (x, z) {
+      var mag = Math.hypot(x, z);
+      if (mag > 1) { x /= mag; z /= mag; mag = 1; }
+      var wasActive = sim.manual.active;
+      sim.manual.x = x; sim.manual.z = z;
+      sim.manual.active = mag > 0.12;
+      if (sim.manual.active && !wasActive) {
+        if (sim.mode === 'moving' || sim.mode === 'halted') {
+          sim.path = null; sim.pathIndex = 0; sim.destination = null;
+          emit('manual', 'تحكم يدوي بالعصا — أُلغي أمر التحرك التلقائي');
+        } else emit('manual', 'تحكم يدوي بالعصا');
+        sim.mode = 'manual';
+      } else if (!sim.manual.active && sim.mode === 'manual') {
+        sim.mode = 'idle';
+      }
+      return sim.manual;
+    };
     sim.toggleGait = function () {
       sim.gait = sim.gait === 'walk' ? 'jog' : 'walk';
       emit('gait', sim.gait === 'jog' ? 'السرعة: هرولة' : 'السرعة: مشي تكتيكي');
@@ -485,9 +507,20 @@
       sim.clock += dt;
       var targetSpeed = 0;
       var desiredVx = 0, desiredVz = 0;
-      if (sim.mode !== 'moving')
+      if (sim.mode !== 'moving' && sim.mode !== 'manual')
         sim.locomotion = { state: 'idle', labelAr: LOCO_LABELS.idle, relDeg: 0, scale: 1 };
-      if (sim.mode === 'moving' && sim.path) {
+      if (sim.mode === 'manual' && sim.manual.active) {
+        var mx = sim.manual.x, mz = sim.manual.z;
+        var mag = Math.min(1, Math.hypot(mx, mz));
+        /* facing-relative -> world: forward (sin,cos), right (-cos,sin) */
+        var sy = Math.sin(sim.facingYaw), cy = Math.cos(sim.facingYaw);
+        var dx = sy * mz - cy * mx, dz = cy * mz + sy * mx;
+        var mHeading = Math.atan2(dx, dz);
+        sim.locomotion = locomotionFor(sim.facingYaw, mHeading);
+        targetSpeed = GAITS[sim.gait] * mag * sim.locomotion.scale;
+        desiredVx = dx / mag * targetSpeed;
+        desiredVz = dz / mag * targetSpeed;
+      } else if (sim.mode === 'moving' && sim.path) {
         var wp = sim.path[sim.pathIndex];
         if (!wp) { arrive(); }
         else {
@@ -524,7 +557,9 @@
       } else {
         /* kinematic fallback (navigation unit tests only) */
         var maxTurn = TURN_RATE * dt;
-        if (sim.mode === 'moving' && sim.path && sim.path[sim.pathIndex]) {
+        if (sim.mode === 'manual' && sim.manual.active) {
+          sim.heading = Math.atan2(desiredVx, desiredVz);
+        } else if (sim.mode === 'moving' && sim.path && sim.path[sim.pathIndex]) {
           var wp2 = sim.path[sim.pathIndex];
           var des2 = Math.atan2(wp2.x - sim.pos.x, wp2.z - sim.pos.z);
           sim.heading = angleWrap(sim.heading +
@@ -587,6 +622,7 @@
       sim.vel = { x: 0, z: 0 };
       if (sim.physics) sim.physics.teleport(START.x, 0, START.z);
       sim.mode = 'idle'; sim.path = null; sim.pathIndex = 0; sim.destination = null;
+      sim.manual = { x: 0, z: 0, active: false };
       sim.clock = 0; sim.objectiveIndex = 0; sim.objectiveTimes = [];
       sim.missionDone = false;
       sim.stats = { distanceWalked: 0, ordersIssued: 0, ordersRejected: 0 };

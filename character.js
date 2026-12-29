@@ -489,6 +489,7 @@
     var _v1 = V(), _v2 = V(), _v3 = V(), _v4 = V(), _q = new THREE.Quaternion(),
         _e = new THREE.Euler(), _mat = new THREE.Matrix4(), _one = V(1, 1, 1);
     var gripDistR = 0, gripDistL = 0;
+    var lastWeapon = { x: 0, y: 0, z: 0, rotX: 0, rotY: 0, rotZ: 0, sprintK: 0, fpK: 0 };
     var lastVel = { x: 0, z: 0 }, leanSide = 0;
 
     function poseArm(arm, gripLocal, bob, sway) {
@@ -496,7 +497,10 @@
       _v1.copy(gripLocal).applyMatrix4(_mat);
       arm.wrist.copy(_v1);
       arm.shoulder.y = 1.47 + bob;
-      arm.shoulder.z = 0.01 + sway * 0.4 + (weapon.scale.x < 1 ? 0.03 : 0);
+      /* FP viewmodel cheat: shoulders come forward/inward with the
+         weapon so arms reach the grips without stretching */
+      arm.shoulder.x = arm.side * (0.245 - 0.055 * lastWeapon.fpK);
+      arm.shoulder.z = 0.01 + sway * 0.4 + lastWeapon.fpK * 0.30;
       /* elbow pole: down, back, outward */
       _v2.set(arm.side * 0.7, -1, -0.55);
       G.solveKnee(arm.shoulder, arm.wrist, UPPER, FORE, _v2, arm.elbow);
@@ -537,17 +541,50 @@
       headG.rotation.x = -((s.lean || 0) + 0.05) + G.clamp(-(s.lookPitch || 0), -0.5, 0.85) * 0.45;
       headG.position.y = 0.58 - bob * 0.35; // head stabilization
 
-      /* weapon low-ready: bob/sway with gait, never clips torso */
+      /* FP WEAPON VIEWMODEL (v4, Nabil/Delta Force carry): in FP the
+         arms+K416 anchor lower-right of the view and FOLLOW look
+         pitch (raise camera -> weapon rises, muzzle tracks the
+         crosshair), with sway lag from look turns. Idle/tactical
+         walk = READY; jog = run-carry (lowered + canted, NOT
+         fire-ready), blended by s.sprintK. Inspection keeps the
+         third-person low-ready. Local +Z forward, -X = screen
+         right; rotation.x positive = muzzle down, so pitch-up
+         subtracts. */
       var sway = Math.sin(s.time * 1.7) * 0.004 + (s.roll || 0) * 0.35;
       var fpK = Math.min(1, off / 0.30); // 1 in first-person, 0 inspecting
+      var sprintK = (s.sprintK || 0) * fpK;
+      var pitch = s.lookPitch || 0;
+      var swayYaw = (s.swayYaw || 0) * fpK, swayPitch = (s.swayPitch || 0) * fpK;
+      var pull = (s.weaponPull || 0) * fpK; // wall clearance pull-back
+      function lerp(a, b, t) { return a + (b - a) * t; }
+      /* ready (FP) vs inspection vs run-carry anchors */
+      /* FP anchor far enough ahead of the eye (root sits 0.30 back)
+         and close enough to centre to stay inside the portrait
+         frustum lower-right — receiver + optic + mag visible */
+      var wx = lerp(-0.145, -0.105, fpK);
+      var wy = lerp(1.30, 1.45, fpK);
+      var wz = lerp(0.19, 0.70, fpK);
+      var wrx = lerp(0.27, 0.10, fpK) - pitch * lerp(0.30, 0.92, fpK);
+      var wry = lerp(0.38, 0.15, fpK);
+      var wrz = 0.04;
+      wx = lerp(wx, -0.09, sprintK);
+      wy = lerp(wy, 1.35, sprintK);
+      wz = lerp(wz, 0.76, sprintK);
+      wrx = lerp(wrx, 0.60 - pitch * 0.55, sprintK);
+      wry = lerp(wry, 0.44, sprintK);
+      wrz = lerp(wrz, 0.58, sprintK);
       weapon.position.set(
-        -0.145 - 0.045 * fpK + sway,
-        1.27 - 0.11 * fpK + bob * 0.85,
-        0.19 + 0.05 * fpK);
-      var wScale = 1 - 0.14 * fpK;
+        wx + sway * (1 + sprintK) + swayYaw * 0.55,
+        wy + bob * 0.85 + Math.sin(pitch) * 0.15 * fpK * (1 - sprintK * 0.55) +
+          swayPitch * 0.5 - pull * 0.06,
+        wz - pull * 0.20);
+      var wScale = 1 - 0.16 * fpK;
       weapon.scale.set(wScale, wScale, wScale);
-      _e.set(0.27 + 0.13 * fpK + Math.sin(s.time * 2.3) * 0.006,
-             0.38 - 0.08 * fpK + sway * 1.4, 0.05, 'YXZ');
+      _e.set(wrx + Math.sin(s.time * 2.3) * 0.006 + swayPitch * 1.6,
+             wry + sway * 1.4 + swayYaw * 1.8, wrz, 'YXZ');
+      lastWeapon = { x: weapon.position.x, y: weapon.position.y,
+        z: weapon.position.z, rotX: _e.x, rotY: _e.y, rotZ: _e.z,
+        sprintK: sprintK, fpK: fpK };
       weapon.quaternion.setFromEuler(_e);
       _mat.compose(weapon.position, weapon.quaternion, _v4.set(wScale, wScale, wScale));
       gripDistR = poseArm(armR, GRIP_R, bob, sway);
@@ -635,7 +672,8 @@
         return {
           meshes: meshCount, triangles: Math.round(triCount),
           gripDistR: gripDistR, gripDistL: gripDistL,
-          weaponPos: weapon.position.toArray()
+          weaponPos: weapon.position.toArray(),
+          weapon: lastWeapon
         };
       }
     };
