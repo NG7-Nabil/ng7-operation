@@ -12,8 +12,14 @@
   var saved = null;
   try { saved = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch (e) { saved = null; }
   var sim = L.createSim(saved && saved.sim ? saved.sim : null);
-  var settings = { sound: !!(saved && saved.settings && saved.settings.sound) };
+  var settings = { sound: !!(saved && saved.settings && saved.settings.sound),
+    tutorialSeen: !!(saved && saved.settings && saved.settings.tutorialSeen) };
   var started = false;
+  /* Phase 1 Commander Foundation: real physics + foot-plant gait */
+  var physics = window.NG7OP_PHYSICS.createPhysics(L, sim.pos);
+  sim.attachPhysics(physics);
+  var gait = window.NG7OP_GAIT.createGait(L.groundHeightAt);
+  var footstepCount = 0;
   function save() {
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify({ sim: sim.serialize(), settings: settings }));
@@ -24,19 +30,25 @@
   var canvas = $('#gl');
   var renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: 'high-performance' });
   var QUALITY = [
-    { pr: Math.min(window.devicePixelRatio || 1, 2), shadows: true, label: 'عالية' },
-    { pr: 1.5, shadows: true, label: 'متوسطة' },
-    { pr: 1.25, shadows: true, label: 'منخفضة' },
-    { pr: 1, shadows: false, label: 'أداء أقصى' }
+    { pr: Math.min(window.devicePixelRatio || 1, 2), label: 'عالية' },
+    { pr: 1.5, label: 'متوسطة' },
+    { pr: 1.25, label: 'منخفضة' },
+    { pr: 1, label: 'أداء أقصى' }
   ];
   var qualityStep = 0;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  /* NO dynamic shadow maps (Nabil: «لا تحط ظلال اذا كانو يثقلوه») —
+     depth comes from baked texture shading + contact strips instead,
+     protecting his measured 60 FPS on the POCO. */
+  renderer.shadowMap.enabled = false;
   if ('outputEncoding' in renderer && THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
+  if (THREE.ACESFilmicToneMapping) {
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.18;
+  }
 
   var scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0x1b2838, 55, 190);
-  var camera = new THREE.PerspectiveCamera(68, 9 / 16, 0.1, 400);
+  scene.fog = new THREE.Fog(0x2a3448, 42, 175);
+  var camera = new THREE.PerspectiveCamera(77, 9 / 16, 0.05, 400); /* wider portrait FOV (Nabil asked) */
 
   function resize() {
     var w = window.innerWidth, h = window.innerHeight;
@@ -54,32 +66,35 @@
     new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
       vertexShader: 'varying vec3 vP; void main(){ vP=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
-      fragmentShader: 'varying vec3 vP; void main(){ float t=clamp(normalize(vP).y*1.6+0.12,0.0,1.0);' +
-        'vec3 horizon=vec3(0.78,0.45,0.28); vec3 mid=vec3(0.16,0.24,0.38); vec3 top=vec3(0.03,0.06,0.12);' +
-        'vec3 c=mix(horizon,mid,smoothstep(0.0,0.35,t)); c=mix(c,top,smoothstep(0.3,0.9,t));' +
+      fragmentShader: 'varying vec3 vP; void main(){ vec3 d=normalize(vP);' +
+        'float t=clamp(d.y*1.5+0.10,0.0,1.0);' +
+        'vec3 horizon=vec3(0.85,0.46,0.26); vec3 mid=vec3(0.20,0.28,0.44); vec3 top=vec3(0.03,0.06,0.14);' +
+        'vec3 c=mix(horizon,mid,smoothstep(0.0,0.38,t)); c=mix(c,top,smoothstep(0.32,0.92,t));' +
+        'float sunAmt=pow(max(dot(d,normalize(vec3(-0.82,0.20,-0.30))),0.0),18.0);' +
+        'c+=vec3(1.0,0.55,0.28)*sunAmt*0.55;' +
+        'float sunCore=pow(max(dot(d,normalize(vec3(-0.82,0.20,-0.30))),0.0),220.0);' +
+        'c+=vec3(1.0,0.72,0.45)*sunCore*0.9;' +
         'gl_FragColor=vec4(c,1.0); }'
     }));
   scene.add(sky);
 
-  scene.add(new THREE.HemisphereLight(0x8fb4d8, 0x2a2f26, 0.55));
-  var sun = new THREE.DirectionalLight(0xffb37a, 1.15);
+  scene.add(new THREE.HemisphereLight(0x8fb4d8, 0x2a2f26, 0.40));
+  var sun = new THREE.DirectionalLight(0xffb37a, 1.02);
   sun.position.set(-70, 38, -25);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(1024, 1024);
-  sun.shadow.camera.left = -55; sun.shadow.camera.right = 55;
-  sun.shadow.camera.top = 65; sun.shadow.camera.bottom = -65;
-  sun.shadow.camera.far = 220;
-  sun.shadow.bias = -0.0006;
   scene.add(sun);
-  scene.add(new THREE.AmbientLight(0x33455c, 0.32));
+  var rim = new THREE.DirectionalLight(0x7fa8d8, 0.35);
+  rim.position.set(60, 30, 70);
+  scene.add(rim);
+  scene.add(new THREE.AmbientLight(0x33455c, 0.16));
 
   /* procedural canvas textures */
   function makeTex(w, h, draw, repeat) {
     var c = document.createElement('canvas'); c.width = w; c.height = h;
     draw(c.getContext('2d'), w, h);
     var t = new THREE.CanvasTexture(c);
+    if (THREE.sRGBEncoding) t.encoding = THREE.sRGBEncoding; /* canvas = sRGB */
     if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat[0], repeat[1]); }
-    t.anisotropy = 4;
+    t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     return t;
   }
   function noise(ctx, w, h, base, flecks, n) {
@@ -92,33 +107,131 @@
     ctx.globalAlpha = 1;
   }
   var groundTex = makeTex(512, 512, function (ctx, w, h) {
-    noise(ctx, w, h, '#33373c', ['#31363b', '#474d52', '#2c3034', '#4d5348'], 900);
-    ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 3;
+    noise(ctx, w, h, '#41474f', ['#2e3338', '#454b51', '#2a2e33', '#4d5348', '#3d434a'], 2400);
+    /* oil stains + wear patches */
+    for (var s2 = 0; s2 < 26; s2++) {
+      var gx = Math.random() * w, gy = Math.random() * h, gr = 18 + Math.random() * 60;
+      var grad = ctx.createRadialGradient(gx, gy, 2, gx, gy, gr);
+      grad.addColorStop(0, 'rgba(12,14,16,.34)'); grad.addColorStop(1, 'rgba(12,14,16,0)');
+      ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(gx, gy, gr, 0, Math.PI * 2); ctx.fill();
+    }
+    /* cracks */
+    ctx.strokeStyle = 'rgba(10,12,14,.5)'; ctx.lineWidth = 1.4;
+    for (var c2 = 0; c2 < 14; c2++) {
+      var cx2 = Math.random() * w, cy2 = Math.random() * h;
+      ctx.beginPath(); ctx.moveTo(cx2, cy2);
+      for (var seg = 0; seg < 5; seg++) { cx2 += (Math.random() - 0.5) * 70; cy2 += (Math.random() - 0.5) * 70; ctx.lineTo(cx2, cy2); }
+      ctx.stroke();
+    }
+    /* concrete slab seams + edge highlight */
     for (var i = 0; i <= 4; i++) {
+      ctx.strokeStyle = 'rgba(0,0,0,.42)'; ctx.lineWidth = 3;
       ctx.beginPath(); ctx.moveTo(i * w / 4, 0); ctx.lineTo(i * w / 4, h); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(0, i * h / 4); ctx.lineTo(w, i * h / 4); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,.06)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(i * w / 4 + 2, 0); ctx.lineTo(i * w / 4 + 2, h); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, i * h / 4 + 2); ctx.lineTo(w, i * h / 4 + 2); ctx.stroke();
     }
   }, [18, 24]);
+  /* road asphalt: textured (a flat colour washed out to plain grey when
+     looking down at your feet) */
+  var roadTex = makeTex(256, 256, function (ctx, w, h) {
+    noise(ctx, w, h, '#343a42', ['#262b31', '#31363d', '#1e2227', '#3a4046'], 1600);
+    for (var s3 = 0; s3 < 16; s3++) {
+      var rx = Math.random() * w, ry = Math.random() * h, rr = 14 + Math.random() * 44;
+      var rg = ctx.createRadialGradient(rx, ry, 2, rx, ry, rr);
+      rg.addColorStop(0, 'rgba(8,10,12,.4)'); rg.addColorStop(1, 'rgba(8,10,12,0)');
+      ctx.fillStyle = rg; ctx.beginPath(); ctx.arc(rx, ry, rr, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(6,8,10,.55)'; ctx.lineWidth = 1.6;
+    for (var c4 = 0; c4 < 10; c4++) {
+      var kx = Math.random() * w, ky = Math.random() * h;
+      ctx.beginPath(); ctx.moveTo(kx, ky);
+      for (var sg = 0; sg < 4; sg++) { kx += (Math.random() - 0.5) * 60; ky += (Math.random() - 0.5) * 60; ctx.lineTo(kx, ky); }
+      ctx.stroke();
+    }
+    /* tyre-polish bands + slab seam across the road */
+    ctx.fillStyle = 'rgba(255,255,255,.045)';
+    ctx.fillRect(w * 0.18, 0, w * 0.16, h); ctx.fillRect(w * 0.66, 0, w * 0.16, h);
+    ctx.fillStyle = 'rgba(0,0,0,.5)'; ctx.fillRect(0, 0, w, 3);
+    ctx.fillStyle = 'rgba(255,255,255,.07)'; ctx.fillRect(0, 3, w, 1);
+  }, [2, 22]);
+  var wallTex = makeTex(512, 256, function (ctx, w, h) {
+    noise(ctx, w, h, '#92947f', ['#6e7064', '#8b8d80', '#62645a', '#95977f'], 1500);
+    /* concrete block courses */
+    ctx.strokeStyle = 'rgba(30,32,28,.4)'; ctx.lineWidth = 2;
+    for (var r = 0; r <= 6; r++) { ctx.beginPath(); ctx.moveTo(0, r * h / 6); ctx.lineTo(w, r * h / 6); ctx.stroke(); }
+    for (var r2 = 0; r2 < 6; r2++) for (var c3 = 0; c3 < 4; c3++) {
+      var vx = (c3 + (r2 % 2) * 0.5) * w / 4;
+      ctx.beginPath(); ctx.moveTo(vx, r2 * h / 6); ctx.lineTo(vx, (r2 + 1) * h / 6); ctx.stroke();
+    }
+    /* grime rising from the base + streaks from the top */
+    var bg = ctx.createLinearGradient(0, h * 0.55, 0, h);
+    bg.addColorStop(0, 'rgba(24,26,20,0)'); bg.addColorStop(1, 'rgba(24,26,20,.55)');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+    for (var st = 0; st < 30; st++) {
+      ctx.fillStyle = 'rgba(30,32,26,' + (0.08 + Math.random() * 0.16) + ')';
+      ctx.fillRect(Math.random() * w, 0, 3 + Math.random() * 7, 40 + Math.random() * 120);
+    }
+    ctx.fillStyle = 'rgba(255,255,255,.10)'; ctx.fillRect(0, 0, w, 5);
+  }, [10, 1]);
   var dirtTex = makeTex(256, 256, function (ctx, w, h) {
-    noise(ctx, w, h, '#4a4438', ['#3d382e', '#574f3e', '#332f26'], 700);
+    noise(ctx, w, h, '#5f5847', ['#3d382e', '#574f3e', '#332f26'], 700);
   }, [40, 40]);
   function buildingTex(wall, litRatio) {
-    return makeTex(256, 256, function (ctx, w, h) {
-      noise(ctx, w, h, wall, ['rgba(0,0,0,.25)', 'rgba(255,255,255,.08)'], 260);
-      for (var r = 0; r < 3; r++) for (var col = 0; col < 5; col++) {
-        var lit = Math.random() < litRatio;
-        ctx.fillStyle = lit ? '#ffd98a' : '#141d28';
-        ctx.fillRect(18 + col * 47, 26 + r * 74, 30, 44);
-        ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 3;
-        ctx.strokeRect(18 + col * 47, 26 + r * 74, 30, 44);
-        ctx.beginPath();
-        ctx.moveTo(33 + col * 47, 26 + r * 74); ctx.lineTo(33 + col * 47, 70 + r * 74);
-        ctx.stroke();
+    return makeTex(384, 384, function (ctx, w, h) {
+      noise(ctx, w, h, wall, ['rgba(0,0,0,.28)', 'rgba(255,255,255,.09)', 'rgba(60,55,40,.25)'], 900);
+      /* floor bands */
+      for (var r = 0; r < 3; r++) {
+        ctx.fillStyle = 'rgba(0,0,0,.20)';
+        ctx.fillRect(0, 18 + r * 118, w, 7);
+        ctx.fillStyle = 'rgba(255,255,255,.07)';
+        ctx.fillRect(0, 25 + r * 118, w, 2);
       }
+      for (var r2 = 0; r2 < 3; r2++) for (var col = 0; col < 5; col++) {
+        var x = 26 + col * 70, y = 40 + r2 * 118;
+        var roll = Math.random();
+        var lit = roll < litRatio;
+        /* recessed frame */
+        ctx.fillStyle = 'rgba(8,10,12,.65)'; ctx.fillRect(x - 4, y - 4, 46, 68);
+        if (lit) {
+          var wg = ctx.createLinearGradient(x, y, x, y + 60);
+          wg.addColorStop(0, '#ffe6ae'); wg.addColorStop(1, '#e8a94e');
+          ctx.fillStyle = wg;
+        } else if (roll > 0.92) ctx.fillStyle = '#2c3e50';       // sky reflection
+        else ctx.fillStyle = '#131c26';
+        ctx.fillRect(x, y, 38, 60);
+        ctx.strokeStyle = 'rgba(0,0,0,.75)'; ctx.lineWidth = 3;
+        ctx.strokeRect(x, y, 38, 60);
+        ctx.beginPath();
+        ctx.moveTo(x + 19, y); ctx.lineTo(x + 19, y + 60);
+        ctx.moveTo(x, y + 30); ctx.lineTo(x + 38, y + 30);
+        ctx.stroke();
+        if (lit && Math.random() < 0.5) { /* half-blind */
+          ctx.fillStyle = 'rgba(90,70,40,.55)'; ctx.fillRect(x, y, 38, 26);
+        }
+        /* sill + drip stain */
+        ctx.fillStyle = 'rgba(255,255,255,.13)'; ctx.fillRect(x - 3, y + 62, 44, 4);
+        ctx.fillStyle = 'rgba(20,22,18,.28)'; ctx.fillRect(x + 6, y + 66, 8, 26);
+      }
+      /* base grime (baked AO) */
+      var bg2 = ctx.createLinearGradient(0, h * 0.72, 0, h);
+      bg2.addColorStop(0, 'rgba(16,18,14,0)'); bg2.addColorStop(1, 'rgba(16,18,14,.6)');
+      ctx.fillStyle = bg2; ctx.fillRect(0, 0, w, h);
     });
   }
-  var crateTex = makeTex(128, 128, function (ctx, w, h) {
-    noise(ctx, w, h, '#5c5a44', ['#4c4a38', '#6a6850'], 160);
+  var crateTex = makeTex(256, 256, function (ctx, w, h) {
+    noise(ctx, w, h, '#716e54', ['#4c4a38', '#6a6850', '#716e52'], 500);
+    for (var pl = 0; pl < 5; pl++) {
+      ctx.fillStyle = pl % 2 ? 'rgba(255,255,255,.05)' : 'rgba(0,0,0,.09)';
+      ctx.fillRect(0, pl * h / 5, w, h / 5);
+      ctx.fillStyle = 'rgba(18,18,12,.65)'; ctx.fillRect(0, pl * h / 5, w, 3);
+    }
+    ctx.strokeStyle = 'rgba(40,38,26,.35)'; ctx.lineWidth = 1;
+    for (var gr = 0; gr < 40; gr++) {
+      var gy2 = Math.random() * h;
+      ctx.beginPath(); ctx.moveTo(0, gy2); ctx.bezierCurveTo(w * 0.3, gy2 + 4, w * 0.7, gy2 - 4, w, gy2); ctx.stroke();
+    }
     ctx.strokeStyle = 'rgba(20,20,14,.8)'; ctx.lineWidth = 8; ctx.strokeRect(4, 4, w - 8, h - 8);
     ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(w, h); ctx.moveTo(w, 0); ctx.lineTo(0, h); ctx.stroke();
   });
@@ -130,10 +243,23 @@
     }
   });
   var helipadTex = makeTex(512, 512, function (ctx, w, h) {
-    noise(ctx, w, h, '#33383d', ['#2b2f34', '#3d4248'], 500);
-    ctx.strokeStyle = '#d8dde2'; ctx.lineWidth = 12;
+    noise(ctx, w, h, '#484f57', ['#1e2227', '#2e3339'], 500);
+    ctx.strokeStyle = '#8d959d'; ctx.lineWidth = 10;
     ctx.beginPath(); ctx.arc(w / 2, h / 2, w * 0.42, 0, Math.PI * 2); ctx.stroke();
-    ctx.fillStyle = '#d8dde2'; ctx.font = '900 240px system-ui,sans-serif';
+    ctx.strokeStyle = '#d8a93a'; ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.arc(w / 2, h / 2, w * 0.335, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = 'rgba(216,221,226,.85)';
+    for (var tk = 0; tk < 12; tk++) {
+      var ta = tk / 12 * Math.PI * 2;
+      ctx.save(); ctx.translate(w / 2 + Math.cos(ta) * w * 0.462, h / 2 + Math.sin(ta) * h * 0.462);
+      ctx.rotate(ta); ctx.fillRect(-4, -13, 8, 26); ctx.restore();
+    }
+    for (var sc = 0; sc < 22; sc++) { /* skid scuffs */
+      ctx.strokeStyle = 'rgba(10,10,10,.28)'; ctx.lineWidth = 3 + Math.random() * 4;
+      var sa = Math.random() * Math.PI * 2, sr = Math.random() * w * 0.3;
+      ctx.beginPath(); ctx.arc(w / 2, h / 2, sr, sa, sa + 0.5 + Math.random()); ctx.stroke();
+    }
+    ctx.fillStyle = '#8d959d'; ctx.font = '900 190px system-ui,sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText('H', w / 2, h / 2 + 8);
   });
@@ -142,15 +268,14 @@
     roof: new THREE.MeshStandardMaterial({ color: 0x2e3438, roughness: 0.95 }),
     dark: new THREE.MeshStandardMaterial({ color: 0x1c242e, roughness: 0.9 }),
     metal: new THREE.MeshStandardMaterial({ color: 0x5a646e, roughness: 0.55, metalness: 0.5 }),
-    wall: new THREE.MeshStandardMaterial({ color: 0x8a8d84, roughness: 0.95 }),
-    crate: new THREE.MeshStandardMaterial({ map: crateTex, roughness: 0.9 }),
-    barrier: new THREE.MeshStandardMaterial({ map: barrierTex, roughness: 0.9 }),
+    wall: new THREE.MeshStandardMaterial({ map: wallTex, bumpMap: wallTex, bumpScale: 0.025, roughness: 0.95 }),
+    crate: new THREE.MeshStandardMaterial({ map: crateTex, bumpMap: crateTex, bumpScale: 0.025, roughness: 0.9 }),
+    barrier: new THREE.MeshStandardMaterial({ map: barrierTex, bumpMap: barrierTex, bumpScale: 0.025, roughness: 0.9 }),
     lamp: new THREE.MeshStandardMaterial({ color: 0xffe2b0, emissive: 0xffc46a, emissiveIntensity: 2.2 })
   };
   function box(w, h, d, mat, x, y, z, parent) {
     var m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
     m.position.set(x, y, z);
-    m.castShadow = true; m.receiveShadow = true;
     (parent || scene).add(m);
     return m;
   }
@@ -158,21 +283,80 @@
   /* ground */
   var outer = new THREE.Mesh(new THREE.PlaneGeometry(500, 500),
     new THREE.MeshStandardMaterial({ map: dirtTex, roughness: 1 }));
-  outer.rotation.x = -Math.PI / 2; outer.position.y = -0.05; outer.receiveShadow = true;
+  outer.rotation.x = -Math.PI / 2; outer.position.y = -0.05;
   scene.add(outer);
   var inner = new THREE.Mesh(new THREE.PlaneGeometry(62, 82),
-    new THREE.MeshStandardMaterial({ map: groundTex, roughness: 0.96 }));
-  inner.rotation.x = -Math.PI / 2; inner.receiveShadow = true;
+    new THREE.MeshStandardMaterial({ map: groundTex, bumpMap: groundTex, bumpScale: 0.025, roughness: 0.96 }));
+  inner.rotation.x = -Math.PI / 2;
   scene.add(inner);
   /* main road strip + helipad */
   var road = new THREE.Mesh(new THREE.PlaneGeometry(7, 82),
-    new THREE.MeshStandardMaterial({ color: 0x2c3034, roughness: 1 }));
-  road.rotation.x = -Math.PI / 2; road.position.y = 0.012; road.receiveShadow = true;
+    new THREE.MeshStandardMaterial({ map: roadTex, bumpMap: roadTex, bumpScale: 0.025, roughness: 0.94 }));
+  road.rotation.x = -Math.PI / 2; road.position.y = 0.012;
   scene.add(road);
   var pad = new THREE.Mesh(new THREE.CircleGeometry(7.5, 40),
-    new THREE.MeshStandardMaterial({ map: helipadTex, roughness: 0.95 }));
-  pad.rotation.x = -Math.PI / 2; pad.position.set(0, 0.025, 32); pad.receiveShadow = true;
+    new THREE.MeshStandardMaterial({ map: helipadTex, color: 0xb8c0c8, roughness: 0.95 }));
+  pad.rotation.x = -Math.PI / 2; pad.position.set(0, 0.025, 32);
   scene.add(pad);
+  /* painted road markings (flat, zero-cost) */
+  (function markings() {
+    var dashMat = new THREE.MeshBasicMaterial({ color: 0xb3a06e, transparent: true, opacity: 0.34 });
+    var edgeMat = new THREE.MeshBasicMaterial({ color: 0x6d767e, transparent: true, opacity: 0.18 });
+    for (var dz = -38; dz <= 38; dz += 6) {
+      if (Math.abs(dz - 32) < 9) continue;
+      var dash = new THREE.Mesh(new THREE.PlaneGeometry(0.13, 1.7), dashMat);
+      dash.rotation.x = -Math.PI / 2; dash.position.set(0, 0.03, dz);
+      scene.add(dash);
+    }
+    [-3.3, 3.3].forEach(function (ex) {
+      var edge = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 80), edgeMat);
+      edge.rotation.x = -Math.PI / 2; edge.position.set(ex, 0.03, 0);
+      scene.add(edge);
+    });
+    /* crosswalk near the gate */
+    var crossMat = new THREE.MeshBasicMaterial({ color: 0xb9c2c9, transparent: true, opacity: 0.3 });
+    for (var cw = -2.4; cw <= 2.4; cw += 1.2) {
+      var stripe = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 2.2), crossMat);
+      stripe.rotation.x = -Math.PI / 2; stripe.position.set(cw, 0.03, -33);
+      scene.add(stripe);
+    }
+  })();
+  /* baked contact shading: soft dark footprint under every obstacle */
+  var contactTex = makeTex(128, 128, function (ctx, w, h) {
+    var g = ctx.createRadialGradient(w / 2, h / 2, 8, w / 2, h / 2, w / 2);
+    g.addColorStop(0, 'rgba(4,6,8,.62)'); g.addColorStop(0.72, 'rgba(4,6,8,.38)');
+    g.addColorStop(1, 'rgba(4,6,8,0)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+  });
+  var contactMat = new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, depthWrite: false });
+  L.OBSTACLES.forEach(function (o) {
+    var strip = new THREE.Mesh(new THREE.PlaneGeometry(o.w + 3.4, o.d + 3.4), contactMat);
+    strip.rotation.x = -Math.PI / 2;
+    strip.position.set(o.x + 0.7, 0.02, o.z + 0.7);
+    scene.add(strip);
+  });
+  /* lamp glow sprite texture + light-pool texture (additive, cheap) */
+  var glowTex = makeTex(128, 128, function (ctx, w, h) {
+    var g = ctx.createRadialGradient(w / 2, h / 2, 2, w / 2, h / 2, w / 2);
+    g.addColorStop(0, 'rgba(255,226,176,.95)'); g.addColorStop(0.25, 'rgba(255,196,106,.45)');
+    g.addColorStop(1, 'rgba(255,180,90,0)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+  });
+  function addGlow(x, y, z, scale, opacity) {
+    var sp = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, transparent: true, opacity: opacity,
+      blending: THREE.AdditiveBlending, depthWrite: false }));
+    sp.position.set(x, y, z); sp.scale.set(scale, scale, 1);
+    scene.add(sp);
+    return sp;
+  }
+  var poolMat = new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, opacity: 0.15,
+    blending: THREE.AdditiveBlending, depthWrite: false });
+  function addLightPool(x, z, radius, opacity) {
+    var pool = new THREE.Mesh(new THREE.CircleGeometry(radius, 28), poolMat);
+    pool.rotation.x = -Math.PI / 2; pool.position.set(x, 0.035, z);
+    scene.add(pool);
+  }
 
   /* perimeter walls with a north gate */
   (function walls() {
@@ -193,11 +377,14 @@
 
   /* obstacles -> meshes (same footprints the collision system uses) */
   var buildingMats = {
-    warehouse: new THREE.MeshStandardMaterial({ map: buildingTex('#6b6f66', 0.25), roughness: 0.92 }),
-    barracks: new THREE.MeshStandardMaterial({ map: buildingTex('#707a72', 0.55), roughness: 0.92 }),
-    hq: new THREE.MeshStandardMaterial({ map: buildingTex('#5d6a78', 0.65), roughness: 0.9 }),
-    garage: new THREE.MeshStandardMaterial({ map: buildingTex('#666a60', 0.15), roughness: 0.95 })
+    warehouse: new THREE.MeshStandardMaterial({ map: buildingTex('#7e8276', 0.25), roughness: 0.92 }),
+    barracks: new THREE.MeshStandardMaterial({ map: buildingTex('#828c82', 0.55), roughness: 0.92 }),
+    hq: new THREE.MeshStandardMaterial({ map: buildingTex('#708090', 0.65), roughness: 0.9 }),
+    garage: new THREE.MeshStandardMaterial({ map: buildingTex('#767a6e', 0.15), roughness: 0.95 })
   };
+  Object.keys(buildingMats).forEach(function (k) {
+    buildingMats[k].bumpMap = buildingMats[k].map; buildingMats[k].bumpScale = 0.7;
+  });
   L.OBSTACLES.forEach(function (o) {
     if (o.type === 'building') {
       var g = new THREE.Group(); scene.add(g);
@@ -209,31 +396,31 @@
       box(1.6, 0.9, 1.4, MAT.metal, o.x + o.w / 4, o.h + 0.8, o.z + 1, g);
       var doorX = o.x + (o.x < 0 ? o.w / 2 + 0.06 : -o.w / 2 - 0.06);
       var door = box(0.12, 2.6, 1.6, MAT.dark, doorX, 1.3, o.z, g);
-      door.castShadow = false;
       var lampM = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), MAT.lamp);
       lampM.position.set(doorX + (o.x < 0 ? 0.25 : -0.25), 3, o.z);
       g.add(lampM);
+      addGlow(doorX + (o.x < 0 ? 0.45 : -0.45), 3, o.z, 2.4, 0.5);
+      addLightPool(doorX + (o.x < 0 ? 2.2 : -2.2), o.z, 3.6, 0.16);
     } else if (o.type === 'tower') {
       var tg = new THREE.Group(); scene.add(tg);
       [[-1.7, -1.7], [1.7, -1.7], [-1.7, 1.7], [1.7, 1.7]].forEach(function (c) {
         box(0.4, 8.4, 0.4, MAT.dark, o.x + c[0], 4.2, o.z + c[1], tg);
       });
       box(4.2, 0.4, 4.2, MAT.dark, o.x, 8.4, o.z, tg);
-      var cabinMat = new THREE.MeshStandardMaterial({ map: buildingTex('#4c5a52', 0.8), roughness: 0.9 });
+      var cabinMat = new THREE.MeshStandardMaterial({ map: buildingTex('#5c6c62', 0.8), roughness: 0.9 });
       box(3.8, 2.4, 3.8, cabinMat, o.x, 9.8, o.z, tg);
       var roofCone = new THREE.Mesh(new THREE.ConeGeometry(3.4, 1.6, 4), MAT.roof);
       roofCone.position.set(o.x, 11.8, o.z); roofCone.rotation.y = Math.PI / 4;
-      roofCone.castShadow = true; tg.add(roofCone);
+      tg.add(roofCone);
       var tl = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), MAT.lamp);
       tl.position.set(o.x, 8.1, o.z); tg.add(tl);
     } else if (o.type === 'tanks') {
       for (var i = 0; i < 3; i++) {
         var tank = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.5, 3.4, 18), MAT.metal);
         tank.position.set(o.x, 1.7, o.z - 3 + i * 3);
-        tank.castShadow = tank.receiveShadow = true;
         scene.add(tank);
         var cap = new THREE.Mesh(new THREE.SphereGeometry(1.5, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2), MAT.metal);
-        cap.position.set(o.x, 3.4, o.z - 3 + i * 3); cap.castShadow = true;
+        cap.position.set(o.x, 3.4, o.z - 3 + i * 3);
         scene.add(cap);
       }
     } else if (o.type === 'crate') {
@@ -258,11 +445,13 @@
   [[-8, 26, 1], [8, 2, 1], [-8, -32, 1], [10, -18, 0], [-12, 8, 0], [14, 30, 0], [-24, -18, 0]]
     .forEach(function (p) {
       var pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 5.6, 8), MAT.dark);
-      pole.position.set(p[0], 2.8, p[1]); pole.castShadow = true; scene.add(pole);
+      pole.position.set(p[0], 2.8, p[1]); scene.add(pole);
       var lamp = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), MAT.lamp);
       lamp.position.set(p[0], 5.7, p[1]); scene.add(lamp);
+      addGlow(p[0], 5.7, p[1], 3.8, 0.42);
+      addLightPool(p[0], p[1], 5.5, 0.14);
       if (p[2]) {
-        var pl = new THREE.PointLight(0xffc98a, 0.85, 30, 1.6);
+        var pl = new THREE.PointLight(0xffc98a, 0.55, 26, 1.6);
         pl.position.set(p[0], 5.6, p[1]); scene.add(pl);
       }
     });
@@ -292,19 +481,30 @@
   var destRing = new THREE.Mesh(new THREE.RingGeometry(0.7, 0.95, 36),
     new THREE.MeshBasicMaterial({ color: 0x7fd08a, side: THREE.DoubleSide, transparent: true, opacity: 0.95 }));
   destRing.rotation.x = -Math.PI / 2; destRing.position.y = 0.06;
-  var destBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 7, 8),
-    new THREE.MeshBasicMaterial({ color: 0x7fd08a, transparent: true, opacity: 0.35 }));
-  destBeam.position.y = 3.5;
+  var destBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 2.1, 8),
+    new THREE.MeshBasicMaterial({ color: 0x7fd08a, transparent: true, opacity: 0.4 }));
+  destBeam.position.y = 1.05;
   destMarker.add(destRing); destMarker.add(destBeam);
   destMarker.visible = false;
   scene.add(destMarker);
+  /* ground-tap preview marker (modest; confirm before any movement) */
+  var previewMarker = new THREE.Group();
+  var previewRing = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.78, 36),
+    new THREE.MeshBasicMaterial({ color: 0xffd98a, side: THREE.DoubleSide, transparent: true, opacity: 0.95 }));
+  previewRing.rotation.x = -Math.PI / 2; previewRing.position.y = 0.07;
+  var previewBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.5, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffd98a, transparent: true, opacity: 0.45 }));
+  previewBeam.position.y = 0.75;
+  previewMarker.add(previewRing); previewMarker.add(previewBeam);
+  previewMarker.visible = false;
+  scene.add(previewMarker);
 
   var pathLine = null;
   function refreshPathLine() {
     if (pathLine) { scene.remove(pathLine); pathLine.geometry.dispose(); pathLine = null; }
     var rem = sim.remainingPath();
     if (!rem || rem.length < 2) { destMarker.visible = false; return; }
-    var pts = rem.map(function (p) { return new THREE.Vector3(p.x, 0.14, p.z); });
+    var pts = rem.map(function (p) { return new THREE.Vector3(p.x, L.groundHeightAt(p.x, p.z) + 0.14, p.z); });
     var geo = new THREE.BufferGeometry().setFromPoints(pts);
     pathLine = new THREE.Line(geo, new THREE.LineDashedMaterial({
       color: 0x8fd8ff, dashSize: 0.9, gapSize: 0.55, transparent: true, opacity: 0.9
@@ -312,12 +512,125 @@
     pathLine.computeLineDistances();
     scene.add(pathLine);
     var d = rem[rem.length - 1];
-    destMarker.position.set(d.x, 0, d.z);
+    destMarker.position.set(d.x, L.groundHeightAt(d.x, d.z), d.z);
     destMarker.visible = true;
   }
   var objMarker = new THREE.Mesh(new THREE.OctahedronGeometry(0.55),
     new THREE.MeshStandardMaterial({ color: 0x5ea8e6, emissive: 0x2a6aa8, emissiveIntensity: 1.4 }));
   scene.add(objMarker);
+
+  /* ---------------- Commander character (complete body) ---------- */
+  var character = window.NG7OP_CHARACTER.buildCharacter();
+  scene.add(character.group);
+  scene.add(character.blob);
+  var inspect = { on: false, angle: 0.6, dist: 3.4, height: 1.5 };
+  var fpOffset = 0.30;
+  camera.layers.enable(0); /* head/helmet on layer 2: hidden in FP */
+
+  /* training terrain meshes matching L.groundHeightAt / physics */
+  (function terrain() {
+    var R = L.RAMP, cx = (R.minX + R.maxX) / 2, w = R.maxX - R.minX;
+    var rampMat = new THREE.MeshStandardMaterial({ map: roadTex, bumpMap: roadTex,
+      bumpScale: 0.025, roughness: 0.95 });
+    var edgeMat = new THREE.MeshStandardMaterial({ color: 0x8a6f3a, roughness: 0.9 });
+    box(w, R.height, R.platMaxZ - R.platMinZ, rampMat, cx, R.height / 2,
+      (R.platMinZ + R.platMaxZ) / 2);
+    var slopeLen = Math.hypot(R.run, R.height), ang = Math.atan2(R.height, R.run);
+    var rn = box(w, 0.5, slopeLen, rampMat, cx, R.height / 2 - 0.25, (R.minZ + R.platMinZ) / 2);
+    rn.rotation.x = -ang;
+    var rs = box(w, 0.5, slopeLen, rampMat, cx, R.height / 2 - 0.25, (R.platMaxZ + R.maxZ) / 2);
+    rs.rotation.x = ang;
+    /* hazard edge stripes on platform */
+    [-1.85, 1.85].forEach(function (ez) {
+      box(w, 0.04, 0.3, edgeMat, cx, R.height + 0.02, ez);
+    });
+    /* uneven gravel patch: displaced plane sampled from groundHeightAt */
+    var U = L.UNEVEN;
+    var geo = new THREE.PlaneGeometry(U.maxX - U.minX, U.maxZ - U.minZ, 28, 21);
+    var posAttr = geo.attributes.position;
+    for (var i = 0; i < posAttr.count; i++) {
+      var gx = (U.minX + U.maxX) / 2 + posAttr.getX(i);
+      var gz = (U.minZ + U.maxZ) / 2 - posAttr.getY(i);
+      posAttr.setZ(i, L.groundHeightAt(gx, gz) + 0.015);
+    }
+    geo.computeVertexNormals();
+    var patch = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      map: dirtTex, bumpMap: dirtTex, bumpScale: 0.025, roughness: 1 }));
+    patch.rotation.x = -Math.PI / 2;
+    patch.position.set((U.minX + U.maxX) / 2, 0, (U.minZ + U.maxZ) / 2);
+    scene.add(patch);
+  })();
+
+  /* compound props density (visual only, placed inside obstacle
+     footprints / against walls so nothing fake-collidable blocks play) */
+  (function props() {
+    var barrelMat = new THREE.MeshStandardMaterial({ color: 0x4a5a48, roughness: 0.55, metalness: 0.5 });
+    var barrelMat2 = new THREE.MeshStandardMaterial({ color: 0x6e5636, roughness: 0.6, metalness: 0.45 });
+    [[-8.6, -16.5], [-8.6, -15.2], [10.2, 11.5], [10.2, 12.8], [-10.6, 19.5],
+     [23.5, -15.5], [22.2, -15.5], [-20.5, -25.5]].forEach(function (bp, i) {
+      var b = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.92, 14),
+        i % 2 ? barrelMat2 : barrelMat);
+      b.position.set(bp[0], 0.46, bp[1]); scene.add(b);
+      var rim2 = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.022, 8, 20), MAT.metal);
+      rim2.rotation.x = Math.PI / 2; rim2.position.set(bp[0], 0.72, bp[1]); scene.add(rim2);
+    });
+    /* pipes along warehouse + HQ walls */
+    [[-8.2, -12, 0], [10.2, -23, 0]].forEach(function (pp) {
+      [0.5, 0.85].forEach(function (py) {
+        var pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 9, 10), MAT.metal);
+        pipe.rotation.x = Math.PI / 2; pipe.position.set(pp[0], py, pp[1]); scene.add(pipe);
+      });
+    });
+    /* puddle-ish reflective patches (cheap: dark glossy discs) */
+    var pudMat = new THREE.MeshStandardMaterial({ color: 0x2c405a, roughness: 0.12,
+      metalness: 0.85, transparent: true, opacity: 0.55 });
+    [[2.6, 14, 1.6], [-3.4, -8, 1.3], [5.5, -26, 1.9], [-6.5, 30, 1.2]].forEach(function (pd) {
+      var pud = new THREE.Mesh(new THREE.CircleGeometry(pd[2], 24), pudMat);
+      pud.rotation.x = -Math.PI / 2; pud.position.set(pd[0], 0.035, pd[1]);
+      pud.scale.set(1, 0.62, 1); scene.add(pud);
+    });
+    /* wall signs (emissive plates) */
+    var signMat = new THREE.MeshStandardMaterial({ color: 0x24384c,
+      emissive: 0x2a5a86, emissiveIntensity: 0.55, roughness: 0.6 });
+    [[-8.35, 3.4, -12, Math.PI / 2], [10.35, 4.2, -23, -Math.PI / 2],
+     [9.35, 3.2, 8, -Math.PI / 2]].forEach(function (sg) {
+      var sign = box(0.08, 0.7, 2.2, signMat, sg[0], sg[1], sg[2]);
+      sign.rotation.y = 0;
+    });
+  })();
+
+  /* Merge static environment geometry by material (mobile draw-call
+     budget). Dynamic/articulated roots are flagged noMerge. */
+  character.group.userData.noMerge = true;
+  character.blob.userData.noMerge = true;
+  beacon.userData.noMerge = true;
+  destMarker.userData.noMerge = true;
+  previewMarker.userData.noMerge = true;
+  objMarker.userData.noMerge = true;
+  sky.userData.noMerge = true;
+  window.NG7OP_CHARACTER.mergeStatic(scene);
+
+  function setInspect(on, angle, dist, height) {
+    inspect.on = !!on;
+    if (angle != null) inspect.angle = angle;
+    if (dist != null) inspect.dist = dist;
+    if (height != null) inspect.height = height;
+    if (inspect.on) camera.layers.enable(2); else camera.layers.disable(2);
+  }
+  function updateCharacter(dt) {
+    var gs = gait.update(dt, sim.pos, sim.vel, look.yaw);
+    gs.events.forEach(function (e) {
+      if (e.type === 'touchdown') { footstepCount++; footstep(e.speed); }
+    });
+    fpOffset += ((inspect.on ? 0 : 0.30) - fpOffset) * Math.min(1, dt * 6);
+    character.pose({
+      pos: sim.pos, facing: look.yaw, hipYaw: gs.hipYaw, feet: gs.feet,
+      offsetBack: fpOffset,
+      bob: gs.bob, roll: gs.roll, lean: gs.lean, vel: sim.vel,
+      lookPitch: look.pitch, time: performance.now() / 1000
+    });
+    return gs;
+  }
 
   /* ---------------- Audio (synthesized, OFF by default) --------------- */
   var audioCtx = null, lastStepAt = 0;
@@ -339,7 +652,7 @@
     o.connect(g); g.connect(ctx.destination);
     o.start(); o.stop(ctx.currentTime + 0.08);
   }
-  function footstep() {
+  function footstep(speed) {
     var ctx = ensureAudio(); if (!ctx) return;
     var len = ctx.sampleRate * 0.09;
     var buf = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -347,7 +660,15 @@
     for (var i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * (1 - i / len);
     var src = ctx.createBufferSource(); src.buffer = buf;
     var f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 420;
-    var g = ctx.createGain(); g.gain.value = 0.12;
+    var g = ctx.createGain();
+    g.gain.value = 0.05 + Math.min(0.16, (speed || 2) * 0.035);
+    var thump = ctx.createOscillator(), tg = ctx.createGain();
+    thump.type = 'sine'; thump.frequency.setValueAtTime(72, ctx.currentTime);
+    thump.frequency.exponentialRampToValueAtTime(44, ctx.currentTime + 0.09);
+    tg.gain.setValueAtTime(0.10 + Math.min(0.10, (speed || 2) * 0.02), ctx.currentTime);
+    tg.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.10);
+    thump.connect(tg); tg.connect(ctx.destination);
+    thump.start(); thump.stop(ctx.currentTime + 0.11);
     src.connect(f); f.connect(g); g.connect(ctx.destination);
     src.start();
   }
@@ -408,6 +729,10 @@
       html += '<p class="info-line">الفرقة الخماسية تنتشر بذكاء اصطناعي حقيقي في <b>المرحلة 2</b>. ' +
         'في المرحلة 1 أنت وحدك في الميدان — لا نمثّل وجودهم.</p>';
     } else if (name === 'command') {
+      var canFace = sim.mode === 'moving' || sim.mode === 'halted';
+      html += '<button class="row-btn" data-act="face" ' + (canFace ? '' : 'disabled') +
+        '><span>وجّه النظر لاتجاه المشي<span class="code">LOOK TO HEADING — يدوي فقط</span></span><small>' +
+        (canFace ? 'اضغط للتوجيه' : 'لا مشي الآن') + '</small></button>';
       html += '<button class="row-btn" data-act="halt" ' + (sim.mode === 'moving' ? '' : 'disabled') +
         '><span>إيقاف فوري<span class="code">HALT</span></span><small>' +
         (sim.mode === 'moving' ? 'متاح' : 'لست متحركًا') + '</small></button>';
@@ -421,13 +746,15 @@
       html += '<p class="info-line">الأوامر المعطّلة معطّلة فعلًا — لا زر زينة في هذه اللعبة.</p>';
     } else if (name === 'move') {
       html += '<p class="info-line">اختر وجهة، والقائد يحسب المسار ويمشي وحده حول العوائق. ' +
-        'تقدر أيضًا <b>تنقر على الأرض</b> مباشرة أو على الخريطة.</p>';
+        'تقدر أيضًا <b>تنقر على الأرض</b> مباشرة أو على الخريطة. ' +
+        'الوقت تقريبي وأنت تنظر للأمام — المشي الجانبي وللخلف أبطأ.</p>';
       L.NAV_POINTS.forEach(function (np) {
         var plan = L.planRoute(sim.pos.x, sim.pos.z, np.x, np.z, L.GAITS[sim.gait]);
         html += '<button class="row-btn" data-nav="' + np.id + '"><span>' + np.name +
-          '<span class="code">' + np.code + '</span></span><small>' +
+          '<span class="code">' + np.code + '</span></span>' +
+          '<span class="meta">' +
           (plan.ok ? plan.distance.toFixed(0) + ' m · ' + Math.round(plan.eta) + ' s' : 'محجوب') +
-          '</small></button>';
+          '</span><span class="go">اذهب</span></button>';
       });
     } else if (name === 'map') {
       html += '<canvas id="map-canvas" width="580" height="780"></canvas>' +
@@ -460,6 +787,9 @@
     } else if (name === 'pause') {
       html += '<p class="info-line">المحاكاة متوقفة فعليًا — الوقت والحركة مجمّدان.</p>';
       html += '<button class="row-btn" data-act="unpause"><span>استئناف العملية<span class="code">RESUME</span></span><small></small></button>';
+      html += '<button class="row-btn" data-act="inspect"><span>فحص الشخصية<span class="code">INSPECT CHARACTER</span></span><small>' +
+        (inspect.on ? 'يعمل — اضغط للإيقاف' : 'عرض خارجي') + '</small></button>';
+      html += '<button class="row-btn" data-act="tutorial"><span>طريقة اللعب<span class="code">HOW TO PLAY</span></span><small>3 خطوات</small></button>';
       html += '<button class="row-btn" data-act="sound"><span>الصوت: ' + (settings.sound ? 'يعمل' : 'صامت') +
         '<span class="code">SOUND</span></span><small>نقرات وخطوات فقط</small></button>';
       html += '<p class="info-line">جودة العرض الحالية: <b>' + QUALITY[qualityStep].label + '</b>' +
@@ -477,6 +807,7 @@
     openPanelName = name;
     $('#sheet-title').innerHTML = PANEL_TITLES[name][0] + '<small>' + PANEL_TITLES[name][1] + '</small>';
     $('#sheet').hidden = false;
+    $('#sheet-scrim').hidden = false;
     document.querySelectorAll('#command-bar button').forEach(function (b) {
       b.classList.toggle('active', b.dataset.panel === name);
     });
@@ -488,12 +819,14 @@
     if (openPanelName === 'pause') sim.setPaused(false);
     openPanelName = null;
     $('#sheet').hidden = true;
+    $('#sheet-scrim').hidden = true;
     document.querySelectorAll('#command-bar button').forEach(function (b) { b.classList.remove('active'); });
   }
   document.querySelectorAll('#command-bar button').forEach(function (b) {
     b.addEventListener('click', function () { openPanel(b.dataset.panel); });
   });
   $('#sheet-close').addEventListener('click', closePanel);
+  $('#sheet-scrim').addEventListener('pointerdown', function () { closePanel(); });
 
   $('#sheet-body').addEventListener('click', function (ev) {
     var navBtn = ev.target.closest('[data-nav]');
@@ -506,7 +839,10 @@
     if (!btn || btn.disabled) return;
     var act = btn.dataset.act;
     click();
-    if (act === 'halt') { sim.halt(); renderPanel('command'); }
+    if (act === 'face') { faceWalkDirection(); closePanel(); }
+    else if (act === 'tutorial') { closePanel(); showTutorial(); }
+    else if (act === 'inspect') { setInspect(!inspect.on); closePanel(); }
+    else if (act === 'halt') { sim.halt(); renderPanel('command'); }
     else if (act === 'resume') { sim.resume(); closePanel(); }
     else if (act === 'gait') { sim.toggleGait(); renderPanel('command'); }
     else if (act === 'return') { sim.returnToStart(); refreshPathLine(); closePanel(); }
@@ -516,7 +852,7 @@
       if (settings.sound) ensureAudio();
       save(); renderPanel('pause');
     } else if (act === 'restart') {
-      sim.restart(); comms = []; refreshPathLine(); save(); closePanel();
+      sim.restart(); gait.reset(sim.pos, look.yaw); comms = []; refreshPathLine(); save(); closePanel();
       toast('عملية جديدة — أنت في منطقة الهبوط');
     } else if (act === 'wipe') {
       try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
@@ -530,6 +866,36 @@
     refreshPathLine();
     return plan;
   }
+  /* Ground tap = preview only. Commander moves ONLY after «اذهب هنا». */
+  var pendingDest = null;
+  function setPendingDest(x, z) {
+    var plan = L.planRoute(sim.pos.x, sim.pos.z, x, z, L.GAITS[sim.gait]);
+    if (!plan.ok) { toast(plan.message, 3800); clearPendingDest(); return plan; }
+    pendingDest = { x: x, z: z, distance: plan.distance };
+    previewMarker.position.set(x, L.groundHeightAt(x, z), z);
+    previewMarker.visible = true;
+    $('#confirm-label').textContent = 'الوجهة: ' + plan.distance.toFixed(0) + 'م';
+    $('#confirm-chip').hidden = false;
+    refreshHint();
+    return plan;
+  }
+  function clearPendingDest() {
+    pendingDest = null;
+    previewMarker.visible = false;
+    $('#confirm-chip').hidden = true;
+    refreshHint();
+  }
+  $('#btn-confirm-go').addEventListener('click', function () {
+    if (!pendingDest) return;
+    var d = pendingDest;
+    clearPendingDest();
+    click();
+    issueMove(d.x, d.z, 'نقطة محددة');
+  });
+  $('#btn-confirm-cancel').addEventListener('click', function () {
+    clearPendingDest();
+    click();
+  });
 
   /* ---------------- Tactical map -------------------------------------- */
   var MAP = { minX: -31, maxX: 31, minZ: -41, maxZ: 41 };
@@ -599,11 +965,20 @@
       ctx.fillStyle = 'rgba(232,238,244,.92)';
       ctx.fillText(np.name, q[0], q[1] - 11);
     });
-    /* commander */
+    /* commander: green arrow = facing (your look direction, body turns
+       with your turn); small blue arrow = movement direction when walking */
     var cp = mapXY(cv, sim.pos.x, sim.pos.z);
+    if (sim.mode === 'moving' || sim.mode === 'halted') {
+      ctx.save();
+      ctx.translate(cp[0], cp[1]);
+      ctx.rotate(Math.atan2(Math.sin(sim.heading), -Math.cos(sim.heading)));
+      ctx.fillStyle = '#5ea8e6';
+      ctx.beginPath(); ctx.moveTo(0, -19); ctx.lineTo(5, -8); ctx.lineTo(-5, -8); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
     ctx.save();
     ctx.translate(cp[0], cp[1]);
-    ctx.rotate(Math.atan2(Math.sin(sim.heading), -Math.cos(sim.heading)));
+    ctx.rotate(Math.atan2(Math.sin(look.yaw), -Math.cos(look.yaw)));
     ctx.fillStyle = '#9fd08a';
     ctx.beginPath(); ctx.moveTo(0, -13); ctx.lineTo(8, 10); ctx.lineTo(-8, 10); ctx.closePath(); ctx.fill();
     ctx.restore();
@@ -625,8 +1000,17 @@
   }
 
   /* ---------------- Look-around + tap-to-move ------------------------- */
-  var look = { yaw: 0, pitch: -0.04 };
+  /* View direction is ABSOLUTE and user-owned (Nabil's rule 2026-12-29):
+     it changes ONLY from his drag, or the manual «وجّه النظر» button.
+     Walking/turning the body never moves the aim. */
+  var look = { yaw: Math.PI, pitch: -0.04 };
+  var lookAnim = null; // manual face-heading animation only
+  function angleWrap(a) { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; }
+  function faceWalkDirection() {
+    lookAnim = { from: look.yaw, delta: angleWrap(sim.heading - look.yaw), t: 0, dur: 0.45 };
+  }
   var drag = null;
+  var lastTapDebug = null;
   canvas.addEventListener('pointerdown', function (ev) {
     drag = { x: ev.clientX, y: ev.clientY, t: performance.now(), moved: 0 };
     canvas.setPointerCapture(ev.pointerId);
@@ -635,15 +1019,24 @@
     if (!drag) return;
     var dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
     drag.moved += Math.abs(dx) + Math.abs(dy);
-    look.yaw -= dx * 0.0042;
-    look.pitch -= dy * 0.0034;
-    look.pitch = Math.max(-0.85, Math.min(0.65, look.pitch));
     drag.x = ev.clientX; drag.y = ev.clientY;
     drag.lastMove = performance.now();
+    /* forgiving threshold: tap jitter never rotates the aim */
+    if (drag.moved < 8) return;
+    lookAnim = null; // user's hand always wins
+    if (inspect.on) {
+      inspect.angle -= dx * 0.008;
+      inspect.height = Math.max(0.4, Math.min(3.2, inspect.height + dy * 0.01));
+      return;
+    }
+    look.yaw -= dx * 0.0042;
+    look.pitch -= dy * 0.0034;
+    look.pitch = Math.max(-1.40, Math.min(1.22, look.pitch)); /* -80deg down: see your legs */
   });
   canvas.addEventListener('pointerup', function (ev) {
     if (!drag) return;
-    var wasTap = drag.moved < 9 && performance.now() - drag.t < 350;
+    var wasTap = drag.moved < 14 && performance.now() - drag.t < 1000;
+    lastTapDebug = { moved: drag.moved, dt: Math.round(performance.now() - drag.t), wasTap: wasTap };
     drag = null;
     if (!wasTap || !started || openPanelName) return;
     /* tap on the ground = set a custom destination (raycast) */
@@ -653,9 +1046,13 @@
     var ray = new THREE.Raycaster();
     ray.setFromCamera(ndc, camera);
     var t = -ray.ray.origin.y / ray.ray.direction.y;
+    lastTapDebug.rayT = t;
     if (t > 0 && t < 160) {
       var hit = ray.ray.origin.clone().add(ray.ray.direction.clone().multiplyScalar(t));
-      issueMove(hit.x, hit.z, 'نقطة محددة');
+      lastTapDebug.hit = { x: hit.x, z: hit.z };
+      var plan = setPendingDest(hit.x, hit.z); /* preview only — confirm to move */
+      lastTapDebug.planOk = plan.ok;
+      lastTapDebug.planReason = plan.reason || null;
     }
   });
   canvas.addEventListener('pointercancel', function () { drag = null; });
@@ -663,7 +1060,7 @@
   /* ---------------- Compass + HUD ------------------------------------- */
   var compassCtx = $('#compass').getContext('2d');
   function bearingDeg() {
-    var h = sim.heading + look.yaw;
+    var h = look.yaw;
     var deg = Math.atan2(Math.sin(h), -Math.cos(h)) * 180 / Math.PI;
     return (deg + 360) % 360;
   }
@@ -691,6 +1088,18 @@
     }
     ctx.fillStyle = '#7fd08a';
     ctx.beginPath(); ctx.moveTo(cx - 7, 2); ctx.lineTo(cx + 7, 2); ctx.lineTo(cx, 12); ctx.closePath(); ctx.fill();
+    /* movement-direction marker: green arrow, clamped to compass edge */
+    if (sim.mode === 'moving' || sim.mode === 'halted') {
+      var mDeg = (Math.atan2(Math.sin(sim.heading), -Math.cos(sim.heading)) * 180 / Math.PI + 360) % 360;
+      var mOff = ((mDeg - bear + 540) % 360) - 180;
+      var mClamped = Math.max(-54, Math.min(54, mOff));
+      var mx = cx + mClamped * pxPerDeg;
+      ctx.fillStyle = '#9fd08a';
+      ctx.save(); ctx.translate(mx, 36);
+      if (mOff > 54) ctx.rotate(Math.PI / 2); else if (mOff < -54) ctx.rotate(-Math.PI / 2);
+      ctx.beginPath(); ctx.moveTo(0, -6); ctx.lineTo(5, 5); ctx.lineTo(-5, 5); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
     var obj = sim.currentObjective();
     if (obj) {
       var oh = Math.atan2(obj.x - sim.pos.x, obj.z - sim.pos.z);
@@ -710,18 +1119,63 @@
     $('#chip-speed').textContent = sim.speed.toFixed(1) + ' m/s';
     $('#chip-clock').textContent = fmtClock(sim.clock);
     $('#chip-fps').textContent = fpsNow.toFixed(0) + ' FPS';
+    var locoArrows = { 'forward': '↑', 'forward-left': '↖', 'forward-right': '↗',
+      'strafe-left': '←', 'strafe-right': '→', 'back-left': '↙', 'back-right': '↘',
+      'backpedal': '↓', 'idle': '·' };
+    $('#chip-loco').textContent =
+      (locoArrows[sim.locomotion.state] || '↑') + ' ' + sim.locomotion.labelAr;
     var obj = sim.currentObjective();
     if (obj) {
       $('#objective-text').textContent = obj.name;
       $('#objective-dist').textContent = L.dist(sim.pos.x, sim.pos.z, obj.x, obj.z).toFixed(0) + ' m';
       objMarker.visible = true;
-      objMarker.position.set(obj.x, 2.6 + Math.sin(performance.now() / 480) * 0.3, obj.z);
+      objMarker.position.set(obj.x, L.groundHeightAt(obj.x, obj.z) + 2.6 + Math.sin(performance.now() / 480) * 0.3, obj.z);
     } else {
       $('#objective-text').textContent = 'اكتملت جميع الأهداف';
       $('#objective-dist').textContent = '';
       objMarker.visible = false;
     }
   }
+
+  /* ---------------- Hint line + tutorial ------------------------------ */
+  var hintFlash = null; // {text, until} transient truthful guidance
+  var PANEL_HINTS = {
+    move: 'اختر وجهة من القائمة واضغط «اذهب» — القائد يمشي لها وحده',
+    command: 'اختر أمرًا: توجيه النظر، إيقاف، استئناف، أو السرعة',
+    map: 'انقر على الخريطة في المكان اللي تريد القائد يروح له',
+    team: 'هذا فريقك — اضغط أي زر تحت للرجوع للعب',
+    objectives: 'أهدافك بالترتيب — الهدف الحالي مضيء بالأزرق',
+    comms: 'تقارير العملية — اضغط أي زر تحت للرجوع للعب',
+    pause: 'العملية متوقفة — اضغط «استئناف العملية» للمتابعة'
+  };
+  function hintText() {
+    if (!started) return '';
+    if (pendingDest) return 'حددت وجهة — اضغط «اذهب هنا» للتأكيد أو «إلغاء»';
+    if (openPanelName && PANEL_HINTS[openPanelName]) return PANEL_HINTS[openPanelName];
+    if (hintFlash && performance.now() < hintFlash.until) return hintFlash.text;
+    if (sim.paused) return 'متوقف مؤقتًا — اضغط «إيقاف» ثم «استئناف العملية»';
+    if (sim.mode === 'moving')
+      return 'القائد يتحرك نحو ' + (sim.destination ? sim.destination.name : 'الوجهة') +
+        ' — اسحب للنظر، النظر ما يتحرك وحده';
+    if (sim.mode === 'halted') return 'القائد متوقف — اضغط «أوامر» ثم «استئناف التحرك»';
+    if (sim.missionDone) return 'اكتملت العملية — تحرّك بحرية بـ«تحرّك» أو أعد من «الأهداف»';
+    var obj = sim.currentObjective();
+    return 'اضغط «تحرّك» الأخضر واختر وجهة — القائد يمشي وحده' +
+      (obj ? ' · الهدف: ' + obj.name : '');
+  }
+  function refreshHint() {
+    var el = $('#hint');
+    if (!started) { el.hidden = true; return; }
+    el.hidden = false;
+    var t = hintText();
+    if ($('#hint-text').textContent !== t) $('#hint-text').textContent = t;
+  }
+  function showTutorial() { $('#tutorial').hidden = false; }
+  $('#btn-tutorial-done').addEventListener('click', function () {
+    $('#tutorial').hidden = true;
+    settings.tutorialSeen = true;
+    save(); click(); refreshHint();
+  });
 
   /* ---------------- Events from simulation ---------------------------- */
   var reportShown = false;
@@ -731,7 +1185,13 @@
       pushComms(e);
       if (e.type === 'arrived') { toast('وصلنا: ' + e.message.replace('وصلنا: ', '')); save(); }
       else if (e.type === 'order-rejected') toast(e.message, 3800);
-      else if (e.type === 'objective') { toast(e.message); save(); }
+      else if (e.type === 'objective') {
+        toast(e.message); save();
+        var nextObj = sim.currentObjective();
+        hintFlash = { until: performance.now() + 9000,
+          text: nextObj ? 'أحسنت، وصلت — الهدف التالي: ' + nextObj.name + '. اضغط «تحرّك» واختر وجهة'
+                        : 'أحسنت — اكتملت جميع الأهداف' };
+      }
       else if (e.type === 'mission-complete') {
         save();
         if (!reportShown) { reportShown = true; setTimeout(showReport, 700); }
@@ -766,7 +1226,7 @@
   }
   $('#btn-reset-save').addEventListener('click', function () {
     try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
-    sim.restart(); comms = []; reportShown = false;
+    sim.restart(); gait.reset(sim.pos, look.yaw); comms = []; reportShown = false;
     $('#btn-start').textContent = 'بدء العملية';
     $('#btn-reset-save').hidden = true;
     toast('بدأنا من الصفر');
@@ -778,23 +1238,20 @@
     $('#hud').hidden = false;
     $('#command-bar').hidden = false;
     $('#crosshair').hidden = false;
+    refreshHint();
+    if (!settings.tutorialSeen) showTutorial();
     ensureAudio(); click();
     sim.emit('info', 'العملية بدأت — القائد في الميدان. اختر وجهة من MOVE أو الخريطة أو انقر على الأرض');
     drainEvents();
-    toast('اختر وجهة من MOVE — القائد يتحرك وحده', 4200);
   }
   $('#btn-start').addEventListener('click', startGame);
 
   /* ---------------- Main loop ----------------------------------------- */
-  var lastT = performance.now(), hudAt = 0, saveAt = 0, bobPhase = 0, stepDist = 0;
+  var lastT = performance.now(), hudAt = 0, saveAt = 0;
+  var lastDrawCalls = 0, lastTriangles = 0;
   var frameTimes = [];
   var qualityFrames = 0, qualityAccum = 0;
-  function applyQuality() {
-    renderer.shadowMap.enabled = QUALITY[qualityStep].shadows;
-    sun.castShadow = QUALITY[qualityStep].shadows;
-    scene.traverse(function (o) { if (o.material) o.material.needsUpdate = true; });
-    resize();
-  }
+  function applyQuality() { resize(); } /* pixel-ratio steps only */
   function loop(now) {
     requestAnimationFrame(loop);
     var frameMs = now - lastT;
@@ -817,6 +1274,7 @@
         }
       }
       /* sub-step so simulation stays real-time even if frames are slow */
+      sim.setFacing(look.yaw); /* body facing = camera yaw, always */
       var remaining = dt;
       while (remaining > 0) {
         var step = Math.min(remaining, 1 / 30);
@@ -824,32 +1282,61 @@
         remaining -= step;
       }
       drainEvents();
-      /* footsteps by distance actually walked */
-      if (sim.speed > 0.4) {
-        stepDist += sim.speed * dt;
-        var stride = sim.gait === 'jog' ? 2.4 : 1.7;
-        if (stepDist > stride) { stepDist = 0; footstep(); }
+      /* NO automatic camera movement: yaw/pitch change only from the
+         user's drag or the manual face-heading animation below. */
+      if (lookAnim) {
+        lookAnim.t += dt;
+        var k = Math.min(lookAnim.t / lookAnim.dur, 1);
+        var ease = 1 - Math.pow(1 - k, 3);
+        look.yaw = lookAnim.from + lookAnim.delta * ease;
+        if (k >= 1) lookAnim = null;
       }
-      /* look offset recentres gently while walking (never snaps) */
-      if (sim.mode === 'moving' && !drag) look.yaw *= Math.pow(0.55, dt);
-      if (now - hudAt > 120) { hudAt = now; refreshHUD(); drawCompass(); if (openPanelName === 'map') drawMap(); }
+      if (now - hudAt > 120) { hudAt = now; refreshHUD(); drawCompass(); refreshHint(); if (openPanelName === 'map') drawMap(); }
       if (now - saveAt > 4000) { saveAt = now; save(); }
     }
-    /* camera */
-    bobPhase += sim.speed * dt * 1.9;
-    var bob = Math.sin(bobPhase) * 0.032 * Math.min(sim.speed / 2.2, 1.4);
-    camera.position.set(sim.pos.x, 1.7 + bob, sim.pos.z);
-    var yaw = sim.heading + look.yaw;
-    var lookTarget = new THREE.Vector3(
-      sim.pos.x + Math.sin(yaw) * Math.cos(look.pitch),
-      1.7 + bob + Math.sin(look.pitch),
-      sim.pos.z + Math.cos(yaw) * Math.cos(look.pitch));
-    camera.lookAt(lookTarget);
+    /* camera: first-person in the head (head hidden via layer 2),
+       body/weapon visible looking down; or inspection orbit.
+       View direction is exactly where the user left it. */
+    if (inspect.on) {
+      var ia = inspect.angle;
+      camera.position.set(
+        sim.pos.x + Math.sin(ia) * inspect.dist,
+        sim.pos.y + inspect.height,
+        sim.pos.z + Math.cos(ia) * inspect.dist);
+      camera.lookAt(sim.pos.x, sim.pos.y + 0.95, sim.pos.z);
+    } else {
+      var yaw = look.yaw;
+      var eyeY = sim.pos.y + 1.65 + gait.bob * 0.55;
+      var camX = sim.pos.x + Math.sin(yaw) * 0.08;
+      var camZ = sim.pos.z + Math.cos(yaw) * 0.08;
+      /* camera collision: keep the eye out of obstacle AABBs */
+      var eye = { x: camX, z: camZ };
+      L.resolveCollision(eye, 0.16);
+      camX = eye.x; camZ = eye.z;
+      camera.position.set(camX, eyeY, camZ);
+      camera.lookAt(
+        camX + Math.sin(yaw) * Math.cos(look.pitch),
+        eyeY + Math.sin(look.pitch),
+        camZ + Math.cos(yaw) * Math.cos(look.pitch));
+    }
+    updateCharacter(started && !sim.paused ? dt : 0.0001);
     objMarker.rotation.y += dt * 1.6;
     var pulse = 1 + Math.sin(now / 260) * 0.16;
     destRing.scale.set(pulse, pulse, 1);
+    /* beams fade out when close so they never fill the screen */
+    if (destMarker.visible) {
+      var dd = Math.hypot(destMarker.position.x - sim.pos.x, destMarker.position.z - sim.pos.z);
+      destBeam.material.opacity = 0.4 * Math.max(0, Math.min(1, (dd - 2.5) / 5));
+    }
+    if (previewMarker.visible) {
+      previewRing.scale.set(pulse, pulse, 1);
+      var pd = Math.hypot(previewMarker.position.x - sim.pos.x, previewMarker.position.z - sim.pos.z);
+      previewBeam.material.opacity = 0.45 * Math.max(0, Math.min(1, (pd - 2) / 4));
+    }
     beacon.material.emissiveIntensity = (Math.sin(now / 420) > 0.55) ? 2.6 : 0.15;
     renderer.render(scene, camera);
+    lastDrawCalls = renderer.info.render.calls;
+    lastTriangles = renderer.info.render.triangles;
   }
   requestAnimationFrame(loop);
   refreshPathLine();
@@ -866,6 +1353,8 @@
     openPanel: openPanel,
     closePanel: closePanel,
     look: look,
+    setInspect: setInspect,
+    gait: gait, character: character, physics: physics,
     state: function () {
       return {
         started: started, mode: sim.mode, paused: sim.paused,
@@ -873,12 +1362,26 @@
         gait: sim.gait, clock: sim.clock, objectiveIndex: sim.objectiveIndex,
         missionDone: sim.missionDone, panel: openPanelName,
         lookYaw: look.yaw, lookPitch: look.pitch, quality: QUALITY[qualityStep].label,
+        hint: $('#hint-text').textContent, tutorialVisible: !$('#tutorial').hidden,
+        facingYaw: sim.facingYaw, locomotion: sim.locomotion, fov: camera.fov, shadowsEnabled: renderer.shadowMap.enabled,
+        pendingDest: pendingDest ? { x: pendingDest.x, z: pendingDest.z } : null, lastTap: lastTapDebug,
+        y: sim.pos.y, vel: sim.vel, grounded: physics.grounded,
+        groundY: L.groundHeightAt(sim.pos.x, sim.pos.z),
+        footsteps: footstepCount, inspect: inspect.on,
+        character: character.debug(),
+        feet: gait.feet.map(function (f) { return { side: f.side, planted: f.planted,
+          x: f.pos.x, y: f.pos.y, z: f.pos.z }; }),
+        drawCalls: lastDrawCalls,
+        triangles: lastTriangles,
         stats: sim.stats
       };
     },
     fastForward: function (seconds) {
       var steps = Math.round(seconds * 60);
-      for (var i = 0; i < steps; i++) { sim.update(1 / 60); drainEvents(); }
+      for (var i = 0; i < steps; i++) {
+        sim.setFacing(look.yaw);
+        sim.update(1 / 60); drainEvents(); updateCharacter(1 / 60);
+      }
       refreshPathLine(); refreshHUD();
       return this.state();
     },

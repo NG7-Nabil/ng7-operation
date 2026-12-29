@@ -12,6 +12,7 @@
 </head>
 <body>
 <canvas id="gl"></canvas>
+<div id="grade"></div>
 <div id="vignette"></div>
 
 <!-- HUD -->
@@ -24,21 +25,56 @@
     <span class="chip" id="chip-speed">0.0 م/ث</span>
     <span class="chip" id="chip-clock">00:00</span>
     <span class="chip" id="chip-fps">— FPS</span>
+    <span class="chip" id="chip-loco">↑ أمام</span>
   </div>
 </header>
 <div id="toast" hidden></div>
-<div id="crosshair" hidden></div>
+<div id="crosshair" hidden><span class="ch-dot"></span><span class="ch-tick ch-t"></span><span class="ch-tick ch-b"></span><span class="ch-tick ch-l"></span><span class="ch-tick ch-r"></span></div>
 
-<!-- Bottom command bar -->
+<!-- Ground-tap destination preview confirm (tap never moves by itself) -->
+<div id="confirm-chip" hidden>
+  <span id="confirm-label">الوجهة المحددة</span>
+  <button id="btn-confirm-go">اذهب هنا</button>
+  <button id="btn-confirm-cancel">إلغاء</button>
+</div>
+
+<!-- Contextual hint: always says the next action, never lies about state -->
+<div id="hint" hidden><span id="hint-dot"></span><span id="hint-text"></span></div>
+
+<!-- Bottom command bar: big targets, Arabic first, simple icons -->
 <nav id="command-bar" hidden>
-  <button data-panel="team"><b>TEAM</b><span>الفريق</span></button>
-  <button data-panel="command"><b>COMMAND</b><span>أوامر</span></button>
-  <button data-panel="move" class="primary"><b>MOVE</b><span>تحرّك</span></button>
-  <button data-panel="map"><b>MAP</b><span>الخريطة</span></button>
-  <button data-panel="objectives"><b>OBJECTIVES</b><span>الأهداف</span></button>
-  <button data-panel="comms"><b>COMMS</b><span>الاتصالات</span></button>
-  <button data-panel="pause"><b>PAUSE</b><span>إيقاف</span></button>
+  <button data-panel="team" aria-label="الفريق">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5S13.9 16 14.5 19"/><circle cx="17" cy="9" r="2.6"/><path d="M16 14.6c2.3.2 4 1.7 4.5 4.4"/></svg>
+    <span>الفريق</span><b>TEAM</b>
+  </button>
+  <button data-panel="command" aria-label="أوامر">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 21V4"/><path d="M5 4h12l-2.5 3.5L17 11H5"/></svg>
+    <span>أوامر</span><b>COMMAND</b>
+  </button>
+  <button data-panel="move" class="primary" aria-label="تحرّك">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21V5"/><path d="M5.5 11.5 12 5l6.5 6.5"/></svg>
+    <span>تحرّك</span><b>MOVE</b>
+  </button>
+  <button data-panel="map" aria-label="الخريطة">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M9 4 3.5 6v14L9 18l6 2 5.5-2V4L15 6 9 4Z"/><path d="M9 4v14M15 6v14"/></svg>
+    <span>الخريطة</span><b>MAP</b>
+  </button>
+  <button data-panel="objectives" aria-label="الأهداف">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>
+    <span>الأهداف</span><b>OBJECTIVES</b>
+  </button>
+  <button data-panel="comms" aria-label="الاتصالات">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9A1.5 1.5 0 0 1 18.5 16H9l-5 4Z"/><path d="M8 9h8M8 12.5h5"/></svg>
+    <span>اتصال</span><b>COMMS</b>
+  </button>
+  <button data-panel="pause" aria-label="إيقاف مؤقت">
+    <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1.2"/><rect x="14" y="5" width="4" height="14" rx="1.2"/></svg>
+    <span>إيقاف</span><b>PAUSE</b>
+  </button>
 </nav>
+
+<!-- Tap-outside scrim for panels -->
+<div id="sheet-scrim" hidden></div>
 
 <!-- Panel sheet -->
 <section id="sheet" hidden>
@@ -46,16 +82,29 @@
   <div id="sheet-body"></div>
 </section>
 
+<!-- First-open mini tutorial (once, re-openable from PAUSE) -->
+<div id="tutorial" hidden>
+  <div class="brief-card tut-card">
+    <div class="brief-logo small">طريقة اللعب</div>
+    <div class="tut-steps">
+      <div class="tut-step"><span class="tut-num">1</span><p><b>اضغط «تحرّك» الأخضر</b> واختر وجهة — القائد يمشي لها وحده حول العوائق.</p></div>
+      <div class="tut-step"><span class="tut-num">2</span><p><b>اسحب الشاشة للنظر.</b> النظر يتحرك بيدك أنت فقط — ما يتحرك وحده أبدًا.</p></div>
+      <div class="tut-step"><span class="tut-num">3</span><p><b>الخريطة والأهداف والأوامر</b> في الشريط تحت. الشريط فوق الأزرار يقولك دائمًا اش تسوي الحين.</p></div>
+    </div>
+    <button id="btn-tutorial-done">فهمت، ابدأ</button>
+  </div>
+</div>
+
 <!-- Briefing / start -->
 <div id="briefing">
   <div class="brief-card">
     <div class="brief-logo">NG7 <span>//</span> OPERATION</div>
-    <p class="brief-sub">محاكاة قيادة تكتيكية — المرحلة 1: تدريب ميداني</p>
+    <p class="brief-sub">محاكاة قيادة تكتيكية — المرحلة 1: القائد الكامل</p>
     <div class="brief-rows">
       <div><span>المهمة</span><b>تفقّد المجمع عند الغروب</b></div>
       <div><span>الأهداف</span><b>البوابة ← المستودع ← نقطة الاستخراج</b></div>
       <div><span>الفريق</span><b>القائد فقط — الفرقة تنتشر في المرحلة 2</b></div>
-      <div><span>التحكم</span><b>اختر وجهة والقائد يتحرك وحده. اسحب للنظر حولك، وانقر على الأرض لتحديد نقطة</b></div>
+      <div><span>التحكم</span><b>اختر وجهة والقائد يتحرك وحده. اسحب للنظر حولك — النظر ما يتحرك وحده أبدًا</b></div>
     </div>
     <button id="btn-start">بدء العملية</button>
     <button id="btn-reset-save" class="ghost" hidden>مسح التقدم المحفوظ والبدء من جديد</button>
@@ -74,7 +123,11 @@
 </div>
 
 <script src="vendor/three.min.js"></script>
+<script src="vendor/cannon-es.js"></script>
 <script src="logic.js"></script>
+<script src="physics.js"></script>
+<script src="gait.js"></script>
+<script src="character.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

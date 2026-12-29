@@ -14,8 +14,11 @@
  *  - Acceleration / deceleration / turn-rate limited movement.
  *  - Objective completion only when the commander is actually inside the
  *    checkpoint radius.
- * What is NOT here (Phase 1, stated honestly): rigid-body physics,
- * ragdolls, vehicles, squad AI (Phase 2), weapons/combat.
+ * Phase 1 redefined (Nabil 2026-12-29): COMMANDER FOUNDATION.
+ * Rigid-body physics lives in physics.js (cannon-es) and is attached
+ * to the sim; without it the sim falls back to kinematic steering
+ * (Node unit tests for navigation). NOT here: ragdolls, vehicles,
+ * squad AI (Phase 2), firing/combat.
  */
 (function (global) {
   'use strict';
@@ -68,7 +71,58 @@
     { id: 'obj-extract',   name: 'ارجع إلى نقطة الاستخراج',    x: 22,   z: 31,  radius: 3.5 }
   ];
 
-  var GAITS = { walk: 2.2, jog: 4.4 }; // m/s
+  var GAITS = { walk: 2.2, jog: 4.4 }; // m/s, forward speed
+
+  /* Training terrain (Phase 1 physics tests in-world): a ramp +
+     platform on the west strip and an uneven gravel patch east.
+     groundHeightAt is the single source of truth shared by physics
+     colliders, feet planting, camera and renderer meshes. */
+  var RAMP = { minX: -28, maxX: -24, minZ: -8, platMinZ: -2,
+               platMaxZ: 2, maxZ: 8, height: 1.2, run: 6 };
+  var UNEVEN = { minX: 8, maxX: 16, minZ: -19, maxZ: -13 };
+  function groundHeightAt(x, z) {
+    if (x >= RAMP.minX && x <= RAMP.maxX && z >= RAMP.minZ && z <= RAMP.maxZ) {
+      if (z < RAMP.platMinZ) return RAMP.height * (z - RAMP.minZ) / RAMP.run;
+      if (z > RAMP.platMaxZ) return RAMP.height * (RAMP.maxZ - z) / RAMP.run;
+      return RAMP.height;
+    }
+    if (x >= UNEVEN.minX && x <= UNEVEN.maxX && z >= UNEVEN.minZ && z <= UNEVEN.maxZ) {
+      var cx = (UNEVEN.minX + UNEVEN.maxX) / 2, cz = (UNEVEN.minZ + UNEVEN.maxZ) / 2;
+      var dx = (x - cx) / 4.4, dz = (z - cz) / 3.4;
+      var fall = Math.exp(-(dx * dx + dz * dz) * 1.6);
+      var bump = 0.62 + 0.38 * Math.sin(x * 2.1 + 1.3) * Math.cos(z * 1.9);
+      return 0.24 * fall * bump;
+    }
+    return 0;
+  }
+
+  /* Directional locomotion (researched standard, Nabil 2026-12-29):
+     facing tracks the view/aim; velocity goes to the destination.
+     Angle between facing and movement classifies 8 directions and scales
+     speed smoothly: forward 1.00, strafe 0.80, backpedal 0.60
+     (scale = 0.80 + 0.20*cos(rel)). ETA assumes forward-facing. */
+  var LOCO_LABELS = {
+    'forward': 'أمام', 'forward-left': 'أمام-يسار', 'forward-right': 'أمام-يمين',
+    'strafe-left': 'جانبي يسار', 'strafe-right': 'جانبي يمين',
+    'back-left': 'للخلف-يسار', 'back-right': 'للخلف-يمين',
+    'backpedal': 'للخلف', 'idle': 'ثابت'
+  };
+  function locomotionFor(facingYaw, moveHeading) {
+    var rel = angleWrap(moveHeading - facingYaw); // >0 = movement left of facing
+    var deg = rel * 180 / Math.PI;
+    var a = Math.abs(deg);
+    var side = deg > 0 ? 'left' : 'right';
+    var state;
+    if (a < 22.5) state = 'forward';
+    else if (a < 67.5) state = 'forward-' + side;
+    else if (a < 112.5) state = 'strafe-' + side;
+    else if (a < 157.5) state = 'back-' + side;
+    else state = 'backpedal';
+    return {
+      state: state, labelAr: LOCO_LABELS[state], relDeg: deg,
+      scale: 0.80 + 0.20 * Math.cos(rel)
+    };
+  }
   var ACCEL = 2.6;        // m/s^2
   var TURN_RATE = 2.4;    // rad/s
 
@@ -97,6 +151,15 @@
   /* Segment vs expanded AABBs (slab test). True if the straight walk is clear. */
   function segmentClear(ax, az, bx, bz, pad) {
     pad = (pad == null ? COMMANDER_RADIUS : pad);
+    /* ramp: only the centre corridor (x=-26) is walkable; side walls
+       block any segment crossing the ramp footprint elsewhere */
+    var segLen = dist(ax, az, bx, bz), samples = Math.max(2, Math.ceil(segLen / 0.4));
+    for (var si = 1; si < samples; si++) {
+      var sx = ax + (bx - ax) * si / samples, sz = az + (bz - az) * si / samples;
+      if (sx >= RAMP.minX - 0.3 && sx <= RAMP.maxX + 0.3 &&
+          sz >= RAMP.minZ && sz <= RAMP.maxZ && Math.abs(sx + 26) > 0.85)
+        return false;
+    }
     var dx = bx - ax, dz = bz - az;
     for (var i = 0; i < OBSTACLES.length; i++) {
       var o = OBSTACLES[i];
@@ -169,7 +232,9 @@
     for (var gz = 0; gz < GH; gz++) {
       for (var gx = 0; gx < GW; gx++) {
         var x = BOUNDS.minX + gx * CELL, z = BOUNDS.minZ + gz * CELL;
-        grid[gz * GW + gx] = pointInObstacle(x, z, COMMANDER_RADIUS) ? 1 : 0;
+        var inRamp = x >= RAMP.minX && x <= RAMP.maxX && z >= RAMP.minZ && z <= RAMP.maxZ;
+        grid[gz * GW + gx] = (pointInObstacle(x, z, COMMANDER_RADIUS) ||
+          (inRamp && x !== -26)) ? 1 : 0;
       }
     }
   })();
@@ -323,8 +388,12 @@
   /* ---------------- Simulation ----------------------------------------- */
   function createSim(saved) {
     var sim = {
-      pos: { x: START.x, z: START.z },
-      heading: START.heading,
+      pos: { x: START.x, y: 0, z: START.z },
+      vel: { x: 0, z: 0 },       // actual horizontal velocity (physics)
+      physics: null,             // cannon-es adapter (physics.js)
+      heading: START.heading,   // movement (velocity) direction
+      facingYaw: START.heading, // body facing = camera yaw (user-owned)
+      locomotion: { state: 'idle', labelAr: LOCO_LABELS.idle, relDeg: 0, scale: 1 },
       speed: 0,
       gait: 'walk',
       mode: 'idle',            // idle | moving | halted
@@ -347,6 +416,11 @@
       sim.events.push(e);
     }
     sim.emit = emit;
+    sim.setFacing = function (yaw) { sim.facingYaw = yaw; };
+    sim.attachPhysics = function (phys) {
+      sim.physics = phys;
+      phys.teleport(sim.pos.x, groundHeightAt(sim.pos.x, sim.pos.z), sim.pos.z);
+    };
 
     sim.orderMove = function (x, z, name) {
       var plan = planRoute(sim.pos.x, sim.pos.z, x, z, GAITS[sim.gait]);
@@ -410,6 +484,9 @@
       dt = Math.min(dt, 0.05); // stable integration step cap
       sim.clock += dt;
       var targetSpeed = 0;
+      var desiredVx = 0, desiredVz = 0;
+      if (sim.mode !== 'moving')
+        sim.locomotion = { state: 'idle', labelAr: LOCO_LABELS.idle, relDeg: 0, scale: 1 };
       if (sim.mode === 'moving' && sim.path) {
         var wp = sim.path[sim.pathIndex];
         if (!wp) { arrive(); }
@@ -422,27 +499,63 @@
           } else {
             var desired = Math.atan2(wp.x - sim.pos.x, wp.z - sim.pos.z);
             var dh = angleWrap(desired - sim.heading);
-            var maxTurn = TURN_RATE * dt;
-            sim.heading = angleWrap(sim.heading + clamp(dh, -maxTurn, maxTurn));
-            // slow for sharp turns and for final approach (real decel)
+            /* slow for sharp turns and for final approach (real decel) */
             var turnFactor = clamp(1 - Math.abs(dh) / 1.6, 0.25, 1);
-            targetSpeed = GAITS[sim.gait] * turnFactor;
-            if (isFinal) targetSpeed = Math.min(targetSpeed, Math.max(0.5, d * 0.9));
+            sim.locomotion = locomotionFor(sim.facingYaw, desired);
+            targetSpeed = GAITS[sim.gait] * turnFactor * sim.locomotion.scale;
+            if (isFinal) targetSpeed = Math.min(targetSpeed, Math.max(0.45, d * 0.9));
+            desiredVx = Math.sin(desired) * targetSpeed;
+            desiredVz = Math.cos(desired) * targetSpeed;
           }
         }
       }
-      // acceleration / deceleration
-      if (sim.speed < targetSpeed) sim.speed = Math.min(targetSpeed, sim.speed + ACCEL * dt);
-      else sim.speed = Math.max(targetSpeed, sim.speed - ACCEL * 1.6 * dt);
-      if (sim.speed > 0.001) {
-        var step = sim.speed * dt;
-        var nx = sim.pos.x + Math.sin(sim.heading) * step;
-        var nz = sim.pos.z + Math.cos(sim.heading) * step;
-        var before = { x: sim.pos.x, z: sim.pos.z };
-        sim.pos.x = nx; sim.pos.z = nz;
-        resolveCollision(sim.pos);
-        sim.stats.distanceWalked += dist(before.x, before.z, sim.pos.x, sim.pos.z);
+      var before = { x: sim.pos.x, z: sim.pos.z };
+      if (sim.physics) {
+        /* REAL physics: momentum-bounded velocity steering, gravity and
+           contacts owned by cannon-es. Accel 5.2, decel 7.0 m/s^2. */
+        var curSpeed = Math.hypot(sim.vel.x, sim.vel.z);
+        var accel = targetSpeed > curSpeed ? 5.2 : 7.0; // snappy, gameplay-first
+        sim.physics.step(dt, desiredVx, desiredVz, accel);
+        var pp = sim.physics.pos(), pv = sim.physics.vel();
+        sim.pos.x = pp.x; sim.pos.y = pp.y; sim.pos.z = pp.z;
+        sim.vel.x = pv.x; sim.vel.z = pv.z;
+        sim.speed = Math.hypot(pv.x, pv.z);
+        if (sim.speed > 0.15) sim.heading = Math.atan2(pv.x, pv.z);
+      } else {
+        /* kinematic fallback (navigation unit tests only) */
+        var maxTurn = TURN_RATE * dt;
+        if (sim.mode === 'moving' && sim.path && sim.path[sim.pathIndex]) {
+          var wp2 = sim.path[sim.pathIndex];
+          var des2 = Math.atan2(wp2.x - sim.pos.x, wp2.z - sim.pos.z);
+          sim.heading = angleWrap(sim.heading +
+            clamp(angleWrap(des2 - sim.heading), -maxTurn, maxTurn));
+          desiredVx = Math.sin(sim.heading) * targetSpeed;
+          desiredVz = Math.cos(sim.heading) * targetSpeed;
+        }
+        if (sim.speed < targetSpeed) sim.speed = Math.min(targetSpeed, sim.speed + ACCEL * dt);
+        else sim.speed = Math.max(targetSpeed, sim.speed - ACCEL * 1.6 * dt);
+        sim.vel.x = Math.sin(sim.heading) * sim.speed;
+        sim.vel.z = Math.cos(sim.heading) * sim.speed;
+        if (sim.speed > 0.001) {
+          sim.pos.x += sim.vel.x * dt;
+          sim.pos.z += sim.vel.z * dt;
+          resolveCollision(sim.pos);
+        }
+        sim.pos.y = groundHeightAt(sim.pos.x, sim.pos.z);
       }
+      sim.stats.distanceWalked += dist(before.x, before.z, sim.pos.x, sim.pos.z);
+      /* stuck detection: moving order but physics body not progressing
+         (e.g. pressed against a wall) -> replan once, else halt honestly */
+      if (sim.mode === 'moving' && sim.speed < 0.08 && sim.clock > 1) {
+        sim.stuckTime = (sim.stuckTime || 0) + dt;
+        if (sim.stuckTime > 2.5 && sim.destination) {
+          sim.stuckTime = 0;
+          var dest = sim.destination;
+          var replan = sim.orderMove(dest.x, dest.z, dest.name);
+          if (!replan.ok) { sim.mode = 'halted'; }
+          else emit('info', 'المسار مسدود — أعيد حساب الطريق');
+        }
+      } else sim.stuckTime = 0;
       checkObjective();
     };
     function arrive() {
@@ -471,6 +584,8 @@
     sim.restart = function () {
       var fresh = createSim();
       sim.pos = fresh.pos; sim.heading = fresh.heading; sim.speed = 0;
+      sim.vel = { x: 0, z: 0 };
+      if (sim.physics) sim.physics.teleport(START.x, 0, START.z);
       sim.mode = 'idle'; sim.path = null; sim.pathIndex = 0; sim.destination = null;
       sim.clock = 0; sim.objectiveIndex = 0; sim.objectiveTimes = [];
       sim.missionDone = false;
@@ -482,7 +597,7 @@
   function restore(sim, s) {
     try {
       if (s.pos && insideBounds(s.pos.x, s.pos.z, 0) && !pointInObstacle(s.pos.x, s.pos.z, 0)) {
-        sim.pos = { x: s.pos.x, z: s.pos.z };
+        sim.pos = { x: s.pos.x, y: groundHeightAt(s.pos.x, s.pos.z), z: s.pos.z };
       }
       if (typeof s.heading === 'number') sim.heading = s.heading;
       if (s.gait === 'jog' || s.gait === 'walk') sim.gait = s.gait;
@@ -507,7 +622,9 @@
     createSim: createSim, planRoute: planRoute, findPath: findPath,
     pathLength: pathLength, segmentClear: segmentClear,
     pointInObstacle: pointInObstacle, insideBounds: insideBounds,
-    resolveCollision: resolveCollision, angleWrap: angleWrap, dist: dist
+    resolveCollision: resolveCollision, angleWrap: angleWrap, dist: dist,
+    locomotionFor: locomotionFor, LOCO_LABELS: LOCO_LABELS,
+    RAMP: RAMP, UNEVEN: UNEVEN, groundHeightAt: groundHeightAt
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.NG7OP_LOGIC = api;

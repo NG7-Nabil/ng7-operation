@@ -1,9 +1,10 @@
 /* NG7 // OPERATION service worker — offline cache for the static site.
    Relative paths only: works from any static host or subpath. */
-const CACHE = 'ng7-operation-v1';
+const CACHE = 'ng7-operation-v3';
 const ASSETS = [
   '.', 'index.html', 'styles.css', 'app.js', 'logic.js',
-  'vendor/three.min.js', 'manifest.webmanifest',
+  'vendor/three.min.js', 'vendor/cannon-es.js', 'physics.js', 'gait.js',
+  'character.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'
 ];
 self.addEventListener('install', (e) => {
