@@ -1,6 +1,6 @@
 /* NG7 // OPERATION service worker — offline cache for the static site.
    Relative paths only: works from any static host or subpath. */
-const CACHE = 'ng7-operation-v4';
+const CACHE = 'ng7-operation-v5';
 const ASSETS = [
   '.', 'index.html', 'styles.css', 'app.js', 'logic.js',
   'vendor/three.min.js', 'vendor/cannon-es.js', 'physics.js', 'gait.js',

@@ -532,7 +532,8 @@
       var ax = (s.vel.x - lastVel.x), az = (s.vel.z - lastVel.z);
       lastVel.x = s.vel.x; lastVel.z = s.vel.z;
       var lat = ax * Math.cos(s.facing) - az * Math.sin(s.facing);
-      leanSide += (G.clamp(-lat * 0.012, -0.10, 0.10) - leanSide) * 0.12;
+      leanSide += (G.clamp(-lat * 0.012, -0.10, 0.10) - leanSide) *
+        (1 - Math.exp(-Math.max(s.dt || 0.016, 0.001) * 8)); // frame-rate independent
       torsoG.position.y = 1.02 + bob;
       torsoG.position.z = Math.min(1, off / 0.30) * 0.02;
       var tScale = 1 - 0.10 * Math.min(1, off / 0.30);
@@ -561,11 +562,15 @@
       /* FP anchor far enough ahead of the eye (root sits 0.30 back)
          and close enough to centre to stay inside the portrait
          frustum lower-right — receiver + optic + mag visible */
-      var wx = lerp(-0.145, -0.105, fpK);
-      var wy = lerp(1.30, 1.45, fpK);
-      var wz = lerp(0.19, 0.70, fpK);
-      var wrx = lerp(0.27, 0.10, fpK) - pitch * lerp(0.30, 0.92, fpK);
-      var wry = lerp(0.38, 0.15, fpK);
+      /* v5 (Nabil: crosshair far above where the weapon points):
+         ready anchor raised + levelled so the optic sits just right
+         of the centre crosshair and the barrel line converges on it
+         (standard FPS: crosshair = camera ray = aim point). */
+      var wx = lerp(-0.145, -0.072, fpK);
+      var wy = lerp(1.30, 1.515, fpK);
+      var wz = lerp(0.19, 0.78, fpK);
+      var wrx = lerp(0.27, -0.02, fpK) - pitch * lerp(0.30, 0.92, fpK);
+      var wry = lerp(0.38, 0.07, fpK);
       var wrz = 0.04;
       wx = lerp(wx, -0.09, sprintK);
       wy = lerp(wy, 1.35, sprintK);
@@ -575,7 +580,7 @@
       wrz = lerp(wrz, 0.58, sprintK);
       weapon.position.set(
         wx + sway * (1 + sprintK) + swayYaw * 0.55,
-        wy + bob * 0.85 + Math.sin(pitch) * 0.15 * fpK * (1 - sprintK * 0.55) +
+        wy + bob * 0.30 + /* match camera bob: weapon steady in view */ Math.sin(pitch) * 0.15 * fpK * (1 - sprintK * 0.55) +
           swayPitch * 0.5 - pull * 0.06,
         wz - pull * 0.20);
       var wScale = 1 - 0.16 * fpK;

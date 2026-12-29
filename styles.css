@@ -79,7 +79,7 @@ body.layout-editing .layout-selected{outline:3px solid #9fd08a!important}
   box-shadow:0 8px 30px rgba(0,0,0,.5)}
 
 /* Hint line: always-visible next-action guidance above the bar */
-#hint{position:fixed;left:154px;right:94px;bottom:calc(env(safe-area-inset-bottom,0px) + 14px);z-index:8;
+#hint{position:fixed;left:12px;right:94px;bottom:calc(env(safe-area-inset-bottom,0px) + 164px);z-index:8; /* v5 wide, above joystick */
   display:flex;align-items:center;gap:9px;background:rgba(8,18,30,.88);
   border:1px solid rgba(143,174,122,.5);border-radius:13px;padding:10px 14px;
   font-size:13.5px;font-weight:700;line-height:1.4;pointer-events:none;
@@ -110,34 +110,38 @@ body.layout-editing .layout-selected{outline:3px solid #9fd08a!important}
 #command-bar button.primary:active{background:rgba(64,120,80,.97)}
 
 /* Sheet */
-#sheet{position:fixed;left:154px;right:94px;bottom:calc(env(safe-area-inset-bottom,0px) + 14px);z-index:7;
-  background:var(--panel2);border:1px solid var(--line);border-radius:18px;
-  max-height:64dvh;display:flex;flex-direction:column;box-shadow:0 14px 44px rgba(0,0,0,.55)}
+/* v5: near-full-width sheet (Nabil: «الاعدادات ضيقة» — was a 164px
+   column with clipped Arabic). Covers controls while open; close X
+   and scrim tap dismiss. */
+#sheet{position:fixed;left:10px;right:94px; /* wide, command bar stays tappable to switch panels */bottom:calc(env(safe-area-inset-bottom,0px) + 12px);z-index:12;
+  background:var(--panel2);border:1px solid var(--line);border-radius:20px;
+  max-height:82dvh;display:flex;flex-direction:column;box-shadow:0 14px 44px rgba(0,0,0,.55)}
 #sheet-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 6px}
 #sheet-head h2{margin:0;font-size:18px}
 #sheet-head h2 small{color:var(--blue);font-size:11px;letter-spacing:1px;margin-inline-start:8px;direction:ltr;display:inline-block}
 #sheet-close{appearance:none;border:1px solid var(--line);background:transparent;color:var(--text);
   width:48px;height:48px;border-radius:13px;font-size:18px;cursor:pointer}
-#sheet-body{padding:6px 14px 16px;overflow-y:auto;touch-action:pan-y}
+#sheet-body{padding:8px 16px 20px;overflow-y:auto;touch-action:pan-y;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 .row-btn{width:100%;appearance:none;text-align:right;border:1px solid var(--line);border-radius:13px;
   background:rgba(20,38,58,.65);color:var(--text);padding:13px 15px;margin:7px 0;cursor:pointer;touch-action:manipulation;
-  display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:16.5px;font-weight:600;min-height:64px}
+  display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:17px;font-weight:600;min-height:62px;line-height:1.45}
+.row-btn>span{flex:1;min-width:0}
 .row-btn small{color:var(--muted);font-size:12px;direction:ltr;white-space:nowrap}
 .row-btn:active{transform:scale(.985)}
 .row-btn:disabled{opacity:.38;cursor:default;transform:none}
 .row-btn .code{color:var(--blue);font-size:10.5px;letter-spacing:1px;direction:ltr;display:block;margin-top:2px}
 .sens-row{border:1px solid var(--line);border-radius:13px;background:rgba(20,38,58,.65);
-  padding:13px 15px;margin:7px 0}
+  padding:14px 16px;margin:8px 0}
 .sens-row label{font-size:16.5px;font-weight:600;display:block}
 .sens-row .code{color:var(--blue);font-size:10.5px;letter-spacing:1px;direction:ltr;display:block;margin-top:2px}
 .sens-ctl{display:flex;align-items:center;gap:14px;margin-top:6px}
 .sens-ctl b{direction:ltr;font-size:16px;min-width:52px;text-align:left;color:var(--ok)}
-#sens-slider{flex:1;appearance:none;-webkit-appearance:none;height:48px;background:transparent;cursor:pointer;touch-action:pan-x}
-#sens-slider::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:rgba(94,168,230,.35)}
-#sens-slider::-webkit-slider-thumb{-webkit-appearance:none;width:34px;height:34px;border-radius:50%;
+.sens-ctl input[type=range]{flex:1;appearance:none;-webkit-appearance:none;height:48px;background:transparent;cursor:pointer;touch-action:pan-x}
+.sens-ctl input[type=range]::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:rgba(94,168,230,.35)}
+.sens-ctl input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:34px;height:34px;border-radius:50%;
   background:#cdeebd;border:2px solid rgba(159,208,138,.9);margin-top:-13px;box-shadow:0 3px 12px rgba(0,0,0,.5)}
-#sens-slider::-moz-range-track{height:8px;border-radius:4px;background:rgba(94,168,230,.35)}
-#sens-slider::-moz-range-thumb{width:32px;height:32px;border-radius:50%;background:#cdeebd;border:2px solid rgba(159,208,138,.9)}
+.sens-ctl input[type=range]::-moz-range-track{height:8px;border-radius:4px;background:rgba(94,168,230,.35)}
+.sens-ctl input[type=range]::-moz-range-thumb{width:32px;height:32px;border-radius:50%;background:#cdeebd;border:2px solid rgba(159,208,138,.9)}
 .info-line{color:var(--muted);font-size:13px;line-height:1.7;margin:8px 2px}
 .info-line b{color:var(--text)}
 .team-card{border:1px solid var(--line);border-radius:13px;padding:11px 14px;margin:7px 0;
@@ -153,7 +157,7 @@ body.layout-editing .layout-selected{outline:3px solid #9fd08a!important}
 .obj-item.current .mark{border-color:var(--blue);color:var(--blue)}
 .obj-item p{margin:0;font-size:14.5px}
 .obj-item small{color:var(--muted)}
-#map-canvas{width:min(100%,30dvh);aspect-ratio:58/78;display:block;margin:4px auto;
+#map-canvas{width:min(100%,40dvh);aspect-ratio:58/78;display:block;margin:4px auto;
   background:#0b1622;border:1px solid var(--line);border-radius:12px;touch-action:none}
 .comms-log{display:flex;flex-direction:column;gap:5px}
 .comms-item{font-size:13.5px;line-height:1.55;background:rgba(14,28,44,.6);
@@ -183,7 +187,7 @@ button.ghost{width:100%;appearance:none;border:1px solid var(--line);background:
   border-radius:13px;padding:12px;margin-top:10px;font-size:13.5px;cursor:pointer;min-height:48px}
 .brief-note{color:var(--muted);font-size:11.5px;text-align:center;line-height:1.7;margin:14px 0 0}
 
-#sheet-scrim{position:fixed;left:0;right:94px;top:0;bottom:0;z-index:6;
+#sheet-scrim{position:fixed;left:0;right:94px;top:0;bottom:0;z-index:11;
   background:rgba(3,7,13,.34)}
 .row-btn .go{flex:none;background:rgba(52,96,64,.9);border:1px solid rgba(159,208,138,.6);
   color:#e6f5dc;border-radius:999px;padding:7px 14px;font-size:14px;font-weight:800}

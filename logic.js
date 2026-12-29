@@ -397,7 +397,8 @@
       speed: 0,
       gait: 'walk',
       mode: 'idle',            // idle | moving | halted | manual
-      manual: { x: 0, z: 0, active: false }, // joystick: x=right, z=forward
+      manual: { x: 0, z: 0, tx: 0, tz: 0, active: false }, // joystick target tx/tz, smoothed x/z
+      prevPos: { x: START.x, y: 0, z: START.z }, // state before last fixed step (render interpolation)
       paused: false,
       path: null,
       pathIndex: 0,
@@ -460,7 +461,7 @@
       var mag = Math.hypot(x, z);
       if (mag > 1) { x /= mag; z /= mag; mag = 1; }
       var wasActive = sim.manual.active;
-      sim.manual.x = x; sim.manual.z = z;
+      sim.manual.tx = x; sim.manual.tz = z; // smoothed toward in update()
       sim.manual.active = mag > 0.12;
       if (sim.manual.active && !wasActive) {
         if (sim.mode === 'moving' || sim.mode === 'halted') {
@@ -501,17 +502,36 @@
       }
     }
 
+    /* Render interpolation (v5 anti-tremor): physics advances in exact
+       fixed 1/60 steps; the renderer draws between prevPos and pos by
+       alpha, so display pacing (11-23ms frames) never quantizes motion
+       into alternating small/large jumps (measured +-45% apparent-speed
+       deviation before, the «رعشة» Nabil filmed). */
+    sim.renderPos = function (alpha) {
+      var a = Math.max(0, Math.min(1, alpha == null ? 1 : alpha));
+      return {
+        x: sim.prevPos.x + (sim.pos.x - sim.prevPos.x) * a,
+        y: sim.prevPos.y + (sim.pos.y - sim.prevPos.y) * a,
+        z: sim.prevPos.z + (sim.pos.z - sim.prevPos.z) * a
+      };
+    };
     sim.update = function (dt) {
       if (sim.paused || dt <= 0) return;
       dt = Math.min(dt, 0.05); // stable integration step cap
+      sim.prevPos.x = sim.pos.x; sim.prevPos.y = sim.pos.y; sim.prevPos.z = sim.pos.z;
       sim.clock += dt;
+      /* joystick magnitude/direction smoothing (fast exponential,
+         tau ~60ms): thumb noise never reaches the physics steering */
+      var mk = 1 - Math.exp(-dt * 16);
+      sim.manual.x += (sim.manual.tx - sim.manual.x) * mk;
+      sim.manual.z += (sim.manual.tz - sim.manual.z) * mk;
       var targetSpeed = 0;
       var desiredVx = 0, desiredVz = 0;
       if (sim.mode !== 'moving' && sim.mode !== 'manual')
         sim.locomotion = { state: 'idle', labelAr: LOCO_LABELS.idle, relDeg: 0, scale: 1 };
       if (sim.mode === 'manual' && sim.manual.active) {
         var mx = sim.manual.x, mz = sim.manual.z;
-        var mag = Math.min(1, Math.hypot(mx, mz));
+        var mag = Math.max(0.0001, Math.min(1, Math.hypot(mx, mz)));
         /* facing-relative -> world: forward (sin,cos), right (-cos,sin) */
         var sy = Math.sin(sim.facingYaw), cy = Math.cos(sim.facingYaw);
         var dx = sy * mz - cy * mx, dz = cy * mz + sy * mx;
@@ -622,7 +642,7 @@
       sim.vel = { x: 0, z: 0 };
       if (sim.physics) sim.physics.teleport(START.x, 0, START.z);
       sim.mode = 'idle'; sim.path = null; sim.pathIndex = 0; sim.destination = null;
-      sim.manual = { x: 0, z: 0, active: false };
+      sim.manual = { x: 0, z: 0, tx: 0, tz: 0, active: false };
       sim.clock = 0; sim.objectiveIndex = 0; sim.objectiveTimes = [];
       sim.missionDone = false;
       sim.stats = { distanceWalked: 0, ordersIssued: 0, ordersRejected: 0 };

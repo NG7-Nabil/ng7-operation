@@ -54,7 +54,7 @@
 
   var scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0x2a3448, 42, 175);
-  var camera = new THREE.PerspectiveCamera(77, 9 / 16, 0.05, 400); /* wider portrait FOV (Nabil asked) */
+  var camera = new THREE.PerspectiveCamera(84, 9 / 16, 0.05, 400); /* v5: FOV 77->84 vertical (Nabil: «وسع منظور الشخص شوي») */
 
   function resize() {
     var w = window.innerWidth, h = window.innerHeight;
@@ -626,8 +626,11 @@
   /* v4 viewmodel state: sprint run-carry blend (~0.25s) + look sway
      lag (weapon trails the turn, then settles — Delta Force feel) */
   var sprintK = 0, swayYaw = 0, swayPitch = 0, prevLook = null;
-  function updateCharacter(dt) {
-    var gs = gait.update(dt, sim.pos, sim.vel, look.yaw);
+  var swayVelYaw = 0, swayVelPitch = 0, smoothBob = 0;
+  var renderPosCur = { x: sim.pos.x, y: sim.pos.y, z: sim.pos.z };
+  function updateCharacter(dt, rpos) {
+    rpos = rpos || sim.pos;
+    var gs = gait.update(dt, rpos, sim.vel, renderLook.yaw);
     gs.events.forEach(function (e) {
       if (e.type === 'touchdown') { footstepCount++; footstep(e.speed); }
     });
@@ -636,27 +639,31 @@
       (sim.mode === 'moving' || sim.mode === 'manual') && sim.speed > 3.0) ? 1 : 0;
     sprintK += Math.max(-dt / 0.25, Math.min(dt / 0.25, sprintTarget - sprintK));
     if (prevLook && dt > 0.0001) {
-      var vyaw = (look.yaw - prevLook.yaw) / dt;
-      var vpitch = (look.pitch - prevLook.pitch) / dt;
-      var tYaw = Math.max(-0.09, Math.min(0.09, -vyaw * 0.028));
-      var tPitch = Math.max(-0.07, Math.min(0.07, -vpitch * 0.022));
-      var kSway = Math.min(1, dt * 7);
+      /* sway from smoothed look velocity: touch-event quantization
+         must not spike the weapon (v5 tremor source) */
+      var kv = 1 - Math.exp(-dt * 18);
+      swayVelYaw += ((renderLook.yaw - prevLook.yaw) / dt - swayVelYaw) * kv;
+      swayVelPitch += ((renderLook.pitch - prevLook.pitch) / dt - swayVelPitch) * kv;
+      var tYaw = Math.max(-0.09, Math.min(0.09, -swayVelYaw * 0.028));
+      var tPitch = Math.max(-0.07, Math.min(0.07, -swayVelPitch * 0.022));
+      var kSway = 1 - Math.exp(-dt * 9); // critically-damped feel, frame-rate independent
       swayYaw += (tYaw - swayYaw) * kSway;
       swayPitch += (tPitch - swayPitch) * kSway;
     }
-    prevLook = { yaw: look.yaw, pitch: look.pitch };
+    prevLook = { yaw: renderLook.yaw, pitch: renderLook.pitch };
+    smoothBob += (gs.bob - smoothBob) * (1 - Math.exp(-dt * 14));
     /* wall clearance: pull the viewmodel back near obstacles */
-    var ahead = { x: sim.pos.x + Math.sin(look.yaw) * 1.0,
-                  z: sim.pos.z + Math.cos(look.yaw) * 1.0 };
+    var ahead = { x: rpos.x + Math.sin(renderLook.yaw) * 1.0,
+                  z: rpos.z + Math.cos(renderLook.yaw) * 1.0 };
     var ahead0 = { x: ahead.x, z: ahead.z };
     L.resolveCollision(ahead, 0.22);
     var weaponPull = Math.max(0, Math.min(1,
       Math.hypot(ahead.x - ahead0.x, ahead.z - ahead0.z) / 0.55));
     character.pose({
-      pos: sim.pos, facing: look.yaw, hipYaw: gs.hipYaw, feet: gs.feet,
-      offsetBack: fpOffset,
-      bob: gs.bob, roll: gs.roll, lean: gs.lean, vel: sim.vel,
-      lookPitch: look.pitch, time: performance.now() / 1000,
+      pos: rpos, facing: renderLook.yaw, hipYaw: gs.hipYaw, feet: gs.feet,
+      offsetBack: fpOffset, dt: dt,
+      bob: smoothBob, roll: gs.roll, lean: gs.lean, vel: sim.vel,
+      lookPitch: renderLook.pitch, time: performance.now() / 1000,
       sprintK: sprintK, swayYaw: swayYaw, swayPitch: swayPitch,
       weaponPull: weaponPull
     });
@@ -1072,7 +1079,12 @@
   /* View direction is ABSOLUTE and user-owned (Nabil's rule 2026-12-29):
      it changes ONLY from his drag, or the manual «وجّه النظر» button.
      Walking/turning the body never moves the aim. */
-  var look = { yaw: Math.PI, pitch: -0.04 };
+  var look = { yaw: Math.PI, pitch: -0.04 }; // input target (user-owned)
+  /* Rendered look: fast exponential follow (tau ~14ms) of the target.
+     Touch/gyro events arrive off-frame; drawing the raw target made
+     the view tremble. 14ms is below perception as lag, kills jitter.
+     Aim still never moves by itself: no input = target = render. */
+  var renderLook = { yaw: Math.PI, pitch: -0.04 };
   var lookAnim = null; // manual face-heading animation only
   function angleWrap(a) { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; }
   function faceWalkDirection() {
@@ -1581,6 +1593,11 @@
   var lastDrawCalls = 0, lastTriangles = 0;
   var frameTimes = [];
   var qualityFrames = 0, qualityAccum = 0;
+  /* v5 fixed-timestep accumulator + render interpolation (anti-tremor):
+     physics always steps exactly 1/60; rendering interpolates between
+     the last two physics states by alpha. Variable-dt stepping made
+     apparent speed oscillate +-45% frame-to-frame on real pacing. */
+  var simAccum = 0, simAlpha = 1, FIXED_STEP = 1 / 60;
   function applyQuality() { resize(); } /* pixel-ratio steps only */
   function loop(now) {
     requestAnimationFrame(loop);
@@ -1603,14 +1620,16 @@
             message: 'خُفّضت جودة العرض إلى «' + QUALITY[qualityStep].label + '» لحماية السلاسة' });
         }
       }
-      /* sub-step so simulation stays real-time even if frames are slow */
-      sim.setFacing(look.yaw); /* body facing = camera yaw, always */
-      var remaining = dt;
-      while (remaining > 0) {
-        var step = Math.min(remaining, 1 / 30);
-        sim.update(step);
-        remaining -= step;
+      /* fixed 1/60 steps only; leftover time becomes render alpha.
+         Clamp accum so a hitch never spirals into catch-up steps. */
+      simAccum = Math.min(simAccum + dt, 0.25);
+      var guard = 0;
+      while (simAccum >= FIXED_STEP && guard++ < 16) {
+        sim.setFacing(renderLook.yaw); /* body facing = camera yaw */
+        sim.update(FIXED_STEP);
+        simAccum -= FIXED_STEP;
       }
+      simAlpha = sim.paused ? 1 : Math.min(1, simAccum / FIXED_STEP);
       drainEvents();
       /* NO automatic camera movement: yaw/pitch change only from the
          user's drag or the manual face-heading animation below. */
@@ -1624,32 +1643,40 @@
       if (now - hudAt > 120) { hudAt = now; refreshHUD(); drawCompass(); refreshHint(); if (openPanelName === 'map') drawMap(); }
       if (now - saveAt > 4000) { saveAt = now; save(); }
     }
+    /* rendered look follows input target fast + smooth (see renderLook) */
+    var kLook = 1 - Math.exp(-Math.max(dt, 0.0001) / 0.014);
+    var dYaw = angleWrap(look.yaw - renderLook.yaw);
+    renderLook.yaw += dYaw * kLook;
+    renderLook.pitch += (look.pitch - renderLook.pitch) * kLook;
+    if (Math.abs(angleWrap(look.yaw - renderLook.yaw)) < 0.0002) renderLook.yaw = look.yaw;
+    if (Math.abs(look.pitch - renderLook.pitch) < 0.0002) renderLook.pitch = look.pitch;
+    renderPosCur = sim.renderPos(started ? simAlpha : 1);
+    updateCharacter(started && !sim.paused ? dt : 0.0001, renderPosCur);
     /* camera: first-person in the head (head hidden via layer 2),
        body/weapon visible looking down; or inspection orbit.
-       View direction is exactly where the user left it. */
+       Crosshair = exact screen centre = this camera ray. */
     if (inspect.on) {
       var ia = inspect.angle;
       camera.position.set(
-        sim.pos.x + Math.sin(ia) * inspect.dist,
-        sim.pos.y + inspect.height,
-        sim.pos.z + Math.cos(ia) * inspect.dist);
-      camera.lookAt(sim.pos.x, sim.pos.y + 0.95, sim.pos.z);
+        renderPosCur.x + Math.sin(ia) * inspect.dist,
+        renderPosCur.y + inspect.height,
+        renderPosCur.z + Math.cos(ia) * inspect.dist);
+      camera.lookAt(renderPosCur.x, renderPosCur.y + 0.95, renderPosCur.z);
     } else {
-      var yaw = look.yaw;
-      var eyeY = sim.pos.y + 1.65 + gait.bob * 0.38; /* v4: grounded head */
-      var camX = sim.pos.x + Math.sin(yaw) * 0.08;
-      var camZ = sim.pos.z + Math.cos(yaw) * 0.08;
+      var yaw = renderLook.yaw;
+      var eyeY = renderPosCur.y + 1.65 + smoothBob * 0.22; /* v5: calmer head */
+      var camX = renderPosCur.x + Math.sin(yaw) * 0.08;
+      var camZ = renderPosCur.z + Math.cos(yaw) * 0.08;
       /* camera collision: keep the eye out of obstacle AABBs */
       var eye = { x: camX, z: camZ };
       L.resolveCollision(eye, 0.16);
       camX = eye.x; camZ = eye.z;
       camera.position.set(camX, eyeY, camZ);
       camera.lookAt(
-        camX + Math.sin(yaw) * Math.cos(look.pitch),
-        eyeY + Math.sin(look.pitch),
-        camZ + Math.cos(yaw) * Math.cos(look.pitch));
+        camX + Math.sin(yaw) * Math.cos(renderLook.pitch),
+        eyeY + Math.sin(renderLook.pitch),
+        camZ + Math.cos(yaw) * Math.cos(renderLook.pitch));
     }
-    updateCharacter(started && !sim.paused ? dt : 0.0001);
     objMarker.rotation.y += dt * 1.6;
     var pulse = 1 + Math.sin(now / 260) * 0.16;
     destRing.scale.set(pulse, pulse, 1);
@@ -1673,6 +1700,28 @@
 
   if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     navigator.serviceWorker.register('sw.js').catch(function () { /* PWA optional */ });
+  }
+
+  /* Project weapon optic/muzzle to screen px (QA: crosshair alignment).
+     Crosshair centre must be the exact viewport centre; ready optic
+     sits just right of it, muzzle line converging toward it. */
+  var _projV = new THREE.Vector3();
+  function projectLocal(x, y, z) {
+    character.weapon.updateWorldMatrix(true, false);
+    _projV.set(x, y, z);
+    character.weapon.localToWorld(_projV);
+    _projV.project(camera);
+    return { x: (_projV.x * 0.5 + 0.5) * window.innerWidth,
+             y: (-_projV.y * 0.5 + 0.5) * window.innerHeight };
+  }
+  function weaponScreen() {
+    return { optic: projectLocal(0, 0.165, 0.03),
+             muzzle: projectLocal(0, 0.012, 0.85) };
+  }
+  function crosshairCenter() {
+    var r = $('#crosshair').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2,
+             vw: window.innerWidth, vh: window.innerHeight };
   }
 
   /* QA / debug handle (read-only state + same public order API) */
@@ -1703,6 +1752,10 @@
         manual: { x: sim.manual.x, z: sim.manual.z, active: sim.manual.active },
         layout: settings.layout, layoutEditing: layoutEdit.on,
         bob: gait.bob, duty: gait.duty, stride: gait.stride,
+        renderX: renderPosCur.x, renderY: renderPosCur.y, renderZ: renderPosCur.z,
+        simAlpha: simAlpha, renderYaw: renderLook.yaw, renderPitch: renderLook.pitch,
+        camX: camera.position.x, camY: camera.position.y, camZ: camera.position.z,
+        weaponScreen: weaponScreen(), crosshairCenter: crosshairCenter(),
         character: character.debug(),
         feet: gait.feet.map(function (f) { return { side: f.side, planted: f.planted,
           x: f.pos.x, y: f.pos.y, z: f.pos.z }; }),
@@ -1717,6 +1770,9 @@
         sim.setFacing(look.yaw);
         sim.update(1 / 60); drainEvents(); updateCharacter(1 / 60);
       }
+      simAlpha = 1; simAccum = 0; renderPosCur = sim.renderPos(1);
+      renderLook.yaw = look.yaw; renderLook.pitch = look.pitch;
+      updateCharacter(1 / 60, renderPosCur);
       refreshPathLine(); refreshHUD();
       return this.state();
     },
