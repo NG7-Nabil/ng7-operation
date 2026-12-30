@@ -1394,11 +1394,16 @@
     bar.classList.add('custom-layout');
     layoutElements().forEach(function (it) {
       var L2 = layout[it.key]; if (!L2) return;
-      var sc = Math.max(0.7, Math.min(1.5, L2.s || 1));
+      /* v10 audit: corrupt layout values (NaN/strings) must fall back,
+         never produce NaNpx positions that strand a button */
+      var scRaw = +L2.s, fx = +L2.fx, fy = +L2.fy;
+      var sc = Math.max(0.7, Math.min(1.5, isFinite(scRaw) && scRaw > 0 ? scRaw : 1));
       var w = it.base * sc;
       var h = (it.h || 66) * sc;
-      var x = Math.max(0, Math.min(window.innerWidth - w, L2.fx * window.innerWidth));
-      var y = Math.max(0, Math.min(window.innerHeight - h, L2.fy * window.innerHeight));
+      var x = Math.max(0, Math.min(window.innerWidth - w,
+        (isFinite(fx) ? fx : 0) * window.innerWidth));
+      var y = Math.max(0, Math.min(window.innerHeight - h,
+        (isFinite(fy) ? fy : 0) * window.innerHeight));
       it.el.style.position = 'fixed';
       it.el.style.left = x + 'px'; it.el.style.top = y + 'px';
       it.el.style.right = 'auto'; it.el.style.bottom = 'auto';
@@ -1776,7 +1781,9 @@
     requestAnimationFrame(loop);
     var frameMs = now - lastT;
     lastT = now;
-    var dt = Math.min(frameMs / 1000, 0.25);
+    /* v10 audit: clamp both ends — negative/NaN frame time must not
+       drive the accumulator or render alpha below zero */
+    var dt = isFinite(frameMs) ? Math.max(0, Math.min(frameMs / 1000, 0.25)) : 0;
     if (started) {
       frameTimes.push(frameMs);
       if (frameTimes.length > 600) frameTimes.shift();
@@ -1802,7 +1809,7 @@
         sim.update(FIXED_STEP);
         simAccum -= FIXED_STEP;
       }
-      simAlpha = sim.paused ? 1 : Math.min(1, simAccum / FIXED_STEP);
+      simAlpha = sim.paused ? 1 : Math.max(0, Math.min(1, simAccum / FIXED_STEP));
       drainEvents();
       /* NO automatic camera movement: yaw/pitch change only from the
          user's drag or the manual face-heading animation below. */

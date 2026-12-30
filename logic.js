@@ -510,6 +510,9 @@
        magnitude = push depth -> joystickSpeed() curve. Touching it
        cancels auto-move. */
     sim.setManual = function (x, z) {
+      /* v10 audit: non-finite input must not poison smoothed manual.x/z */
+      if (!isFinite(x)) x = 0;
+      if (!isFinite(z)) z = 0;
       var mag = Math.hypot(x, z);
       if (mag > 1) { x /= mag; z /= mag; mag = 1; }
       var wasActive = sim.manual.active;
@@ -579,7 +582,8 @@
       };
     };
     sim.update = function (dt) {
-      if (sim.paused || dt <= 0) return;
+      /* v10 audit: NaN dt slips past dt<=0 and poisons clock/pos */
+      if (sim.paused || !(dt > 0) || !isFinite(dt)) return;
       dt = Math.min(dt, 0.05); // stable integration step cap
       sim.prevPos.x = sim.pos.x; sim.prevPos.y = sim.pos.y; sim.prevPos.z = sim.pos.z;
       sim.clock += dt;
@@ -738,19 +742,29 @@
       if (s.pos && insideBounds(s.pos.x, s.pos.z, 0) && !pointInObstacle(s.pos.x, s.pos.z, 0)) {
         sim.pos = { x: s.pos.x, y: groundHeightAt(s.pos.x, s.pos.z), z: s.pos.z };
       }
-      if (typeof s.heading === 'number') sim.heading = s.heading;
+      /* v10 audit: finite-only restore — NaN/Infinity in a corrupt or
+         hand-edited save must never poison heading/clock/stats. */
+      function fin(v, dflt, lo, hi) {
+        v = +v;
+        return isFinite(v) ? clamp(v, lo, hi) : dflt;
+      }
+      if (typeof s.heading === 'number') sim.heading = fin(s.heading, sim.heading, -1e4, 1e4);
       if (s.gait === 'jog' || s.gait === 'walk') sim.gait = s.gait;
       if (s.crouched) { sim.crouched = true; sim.crouchK = 1; sim.crouchPhase = 1; if (sim.gait === 'jog') sim.gait = 'walk'; }
-      if (typeof s.clock === 'number') sim.clock = s.clock;
-      if (typeof s.objectiveIndex === 'number') {
+      if (typeof s.clock === 'number') sim.clock = fin(s.clock, 0, 0, 1e7);
+      if (typeof s.objectiveIndex === 'number' && isFinite(s.objectiveIndex)) {
         sim.objectiveIndex = clamp(s.objectiveIndex | 0, 0, OBJECTIVES.length);
         sim.missionDone = sim.objectiveIndex >= OBJECTIVES.length;
       }
-      if (Array.isArray(s.objectiveTimes)) sim.objectiveTimes = s.objectiveTimes.slice();
+      if (Array.isArray(s.objectiveTimes)) {
+        sim.objectiveTimes = s.objectiveTimes
+          .filter(function (t) { return typeof t === 'number' && isFinite(t) && t >= 0; })
+          .slice(0, OBJECTIVES.length);
+      }
       if (s.stats) sim.stats = {
-        distanceWalked: +s.stats.distanceWalked || 0,
-        ordersIssued: +s.stats.ordersIssued || 0,
-        ordersRejected: +s.stats.ordersRejected || 0
+        distanceWalked: fin(s.stats.distanceWalked, 0, 0, 1e9),
+        ordersIssued: fin(s.stats.ordersIssued, 0, 0, 1e9) | 0,
+        ordersRejected: fin(s.stats.ordersRejected, 0, 0, 1e9) | 0
       };
     } catch (e) { /* corrupt save -> fresh start, never crash */ }
   }

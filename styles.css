@@ -251,3 +251,16 @@ button.ghost{width:100%;appearance:none;border:1px solid var(--line);background:
   touch-action:manipulation;background:transparent;color:var(--text);font-size:15px;font-weight:700;
   padding:13px 16px;min-height:52px}
 #btn-confirm-cancel:active{transform:scale(.95);background:rgba(44,84,124,.6)}
+
+/* v10 audit: landscape guard — game is portrait-first (manifest locks
+   portrait when installed), but a rotated browser must not cut off
+   COMMS/crouch: shrink the right stack to fit short viewports. */
+@media (orientation:landscape) and (max-height:520px){
+  #command-bar{gap:4px;top:6px;transform:none}
+  #command-bar button{min-height:50px;padding:3px 1px}
+  #command-bar button svg{width:16px;height:16px}
+  #command-bar button span{font-size:12px}
+  #btn-crouch{right:92px;bottom:10px;min-height:56px}
+  #hint{bottom:10px;left:160px;right:180px}
+  #joystick{bottom:10px}
+}
