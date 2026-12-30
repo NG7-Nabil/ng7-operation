@@ -126,6 +126,22 @@
       vel: function () {
         return { x: body.velocity.x, y: body.velocity.y, z: body.velocity.z };
       },
+      /* Crouch (v6): capsule height really shrinks — top sphere
+         1.36 -> 0.90, mid 0.86 -> 0.66, bottom (ground contact)
+         unchanged so no ground penetration. Radius unchanged:
+         horizontal collision identical, cannot slip through walls. */
+      crouchK: 0,
+      setCrouch: function (k) {
+        k = Math.max(0, Math.min(1, k || 0));
+        api.crouchK = k;
+        body.shapeOffsets[1].y = 0.86 - 0.20 * k;
+        body.shapeOffsets[2].y = 1.36 - 0.46 * k;
+        body.updateBoundingRadius();
+        body.aabbNeedsUpdate = true;
+      },
+      capsuleTop: function () {
+        return body.shapeOffsets[2].y + CAPSULE_R;
+      },
       teleport: function (x, y, z) {
         body.position.set(x, y + 0.02, z);
         body.velocity.set(0, 0, 0);

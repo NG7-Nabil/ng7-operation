@@ -66,10 +66,12 @@
     var lastRoot = { x: 0, z: 0 };
 
     function stanceTarget(root, hipYaw, side, out) {
-      /* lateral axis: right of facing dir (sin,cos) is (cos,-sin) */
+      /* lateral axis: right of facing dir (sin,cos) is (cos,-sin);
+         crouch stance widens slightly for stability */
       var lx = Math.cos(hipYaw), lz = -Math.sin(hipYaw);
-      out.x = root.x + lx * side * HIP_HALF * 1.35;
-      out.z = root.z + lz * side * HIP_HALF * 1.35;
+      var wide = HIP_HALF * 1.35 * (1 + 0.30 * (state.crouchK || 0));
+      out.x = root.x + lx * side * wide;
+      out.z = root.z + lz * side * wide;
       out.y = ground(out.x, out.z);
       return out;
     }
@@ -80,14 +82,16 @@
       foot.t = 0; foot.dur = Math.max(0.12, dur); foot.age = 0;
       foot.from.x = foot.pos.x; foot.from.y = foot.pos.y; foot.from.z = foot.pos.z;
       var lx = Math.cos(hipYaw), lz = -Math.sin(hipYaw);
-      foot.to.x = root.x + vel.x * lead + lx * foot.side * HIP_HALF * 1.35;
-      foot.to.z = root.z + vel.z * lead + lz * foot.side * HIP_HALF * 1.35;
+      var wide2 = HIP_HALF * 1.35 * (1 + 0.30 * (state.crouchK || 0));
+      foot.to.x = root.x + vel.x * lead + lx * foot.side * wide2;
+      foot.to.z = root.z + vel.z * lead + lz * foot.side * wide2;
       foot.to.y = ground(foot.to.x, foot.to.z);
     }
 
     /* root {x,y,z} feet-level body position; vel {x,z}; facingYaw.
        Returns state with feet world positions + touchdown events. */
-    state.update = function (dt, root, vel, facingYaw) {
+    state.update = function (dt, root, vel, facingYaw, crouchK) {
+      state.crouchK = crouchK || 0;
       state.events.length = 0;
       if (dt <= 0) return state;
       var speed = Math.hypot(vel.x, vel.z);
@@ -122,12 +126,12 @@
          frequency), duty 0.46->0.54 (less flight), lower foot lift. */
       var runK = clamp((speed - 2.4) / 1.8, 0, 1);
       state.runK = runK;
-      state.duty = 0.66 - 0.12 * runK;
+      state.duty = 0.66 - 0.12 * runK + 0.07 * state.crouchK;
       state.stride = Math.min(clamp(0.55 + speed * 0.34, 0.62, 2.05),
-        1.30 + Math.max(0, speed - 2.4) * 0.15); // per footfall
+        1.30 + Math.max(0, speed - 2.4) * 0.15) * (1 - 0.34 * state.crouchK); // crouch: shorter steps
       var stepTime = moving ? state.stride / speed : 0.4;
       var swingDur = clamp(stepTime * 2 * (1 - state.duty), 0.16, 0.55);
-      var lift = 0.06 + 0.07 * runK + clamp(speed * 0.012, 0, 0.05);
+      var lift = (0.06 + 0.07 * runK + clamp(speed * 0.012, 0, 0.05)) * (1 - 0.45 * state.crouchK); // crouch: low quiet steps
 
       var mvx = moving ? vel.x / speed : Math.sin(state.hipYaw);
       var mvz = moving ? vel.z / speed : Math.cos(state.hipYaw);
@@ -197,7 +201,7 @@
       var amp = clamp(speed / 2.2, 0, 1);
       state.bob = moving
         ? (-Math.abs(Math.sin(cyc * Math.PI)) * (0.032 - 0.012 * runK) +
-           runK * Math.sin(cyc * Math.PI * 2) * 0.005) * amp
+           runK * Math.sin(cyc * Math.PI * 2) * 0.005) * amp * (1 - 0.55 * state.crouchK)
         : Math.sin(performanceNow() * 0.0016) * 0.006; // idle breathing
       state.roll = moving ? Math.sin(cyc * Math.PI) * 0.045 * amp : 0;
       state.lean = clamp(speed * 0.028, 0, 0.14);

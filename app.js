@@ -630,14 +630,15 @@
   var renderPosCur = { x: sim.pos.x, y: sim.pos.y, z: sim.pos.z };
   function updateCharacter(dt, rpos) {
     rpos = rpos || sim.pos;
-    var gs = gait.update(dt, rpos, sim.vel, renderLook.yaw);
+    var gs = gait.update(dt, rpos, sim.vel, renderLook.yaw, sim.crouchK);
     gs.events.forEach(function (e) {
-      if (e.type === 'touchdown') { footstepCount++; footstep(e.speed); }
+      if (e.type === 'touchdown') { footstepCount++; footstep(e.speed, sim.crouchK); }
     });
     fpOffset += ((inspect.on ? 0 : 0.30) - fpOffset) * Math.min(1, dt * 6);
-    var sprintTarget = (!inspect.on && sim.gait === 'jog' &&
+    var sprintTarget = (!inspect.on && !sim.crouched && sim.gait === 'jog' &&
       (sim.mode === 'moving' || sim.mode === 'manual') && sim.speed > 3.0) ? 1 : 0;
-    sprintK += Math.max(-dt / 0.25, Math.min(dt / 0.25, sprintTarget - sprintK));
+    sprintK += (sprintTarget - sprintK) * (1 - Math.exp(-dt / 0.075));
+    if (Math.abs(sprintTarget - sprintK) < 0.002) sprintK = sprintTarget;
     if (prevLook && dt > 0.0001) {
       /* sway from smoothed look velocity: touch-event quantization
          must not spike the weapon (v5 tremor source) */
@@ -665,7 +666,7 @@
       bob: smoothBob, roll: gs.roll, lean: gs.lean, vel: sim.vel,
       lookPitch: renderLook.pitch, time: performance.now() / 1000,
       sprintK: sprintK, swayYaw: swayYaw, swayPitch: swayPitch,
-      weaponPull: weaponPull
+      crouchK: sim.crouchK, weaponPull: weaponPull
     });
     return gs;
   }
@@ -690,20 +691,20 @@
     o.connect(g); g.connect(ctx.destination);
     o.start(); o.stop(ctx.currentTime + 0.08);
   }
-  function footstep(speed) {
+  function footstep(speed, crouchK) {
     var ctx = ensureAudio(); if (!ctx) return;
     var len = ctx.sampleRate * 0.09;
     var buf = ctx.createBuffer(1, len, ctx.sampleRate);
     var ch = buf.getChannelData(0);
     for (var i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * (1 - i / len);
     var src = ctx.createBufferSource(); src.buffer = buf;
-    var f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 420;
+    var f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 420 - 160 * (crouchK || 0);
     var g = ctx.createGain();
-    g.gain.value = 0.05 + Math.min(0.16, (speed || 2) * 0.035);
+    g.gain.value = (0.05 + Math.min(0.16, (speed || 2) * 0.035)) * (1 - 0.55 * (crouchK || 0)); /* crouch steps quieter */
     var thump = ctx.createOscillator(), tg = ctx.createGain();
     thump.type = 'sine'; thump.frequency.setValueAtTime(72, ctx.currentTime);
     thump.frequency.exponentialRampToValueAtTime(44, ctx.currentTime + 0.09);
-    tg.gain.setValueAtTime(0.10 + Math.min(0.10, (speed || 2) * 0.02), ctx.currentTime);
+    tg.gain.setValueAtTime((0.10 + Math.min(0.10, (speed || 2) * 0.02)) * (1 - 0.55 * (crouchK || 0)), ctx.currentTime);
     tg.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.10);
     thump.connect(tg); tg.connect(ctx.destination);
     thump.start(); thump.stop(ctx.currentTime + 0.11);
@@ -742,11 +743,13 @@
   var PANEL_TITLES = {
     team: ['الفريق', 'TEAM'], command: ['الأوامر', 'COMMAND'], move: ['التحرك', 'MOVE'],
     map: ['الخريطة التكتيكية', 'MAP'], objectives: ['الأهداف', 'OBJECTIVES'],
-    comms: ['الاتصالات', 'COMMS'], pause: ['إيقاف مؤقت', 'PAUSE']
+    comms: ['الاتصالات', 'COMMS'], pause: ['الإعدادات', 'SETTINGS']
   };
 
   function statusText() {
     if (sim.paused) return 'متوقف مؤقتًا';
+    if (sim.crouched && (sim.mode === 'manual' || sim.mode === 'moving')) return 'يمشي جالسًا';
+    if (sim.crouched) return 'جالس';
     if (sim.mode === 'manual') return 'تحكم يدوي';
     if (sim.mode === 'moving') return 'يتحرك';
     if (sim.mode === 'halted') return 'متوقف بأمر';
@@ -759,7 +762,7 @@
     if (name === 'team') {
       html += '<div class="team-card"><div class="who"><b>القائد (أنت)</b><span>قائد العملية — موقعك X ' +
         sim.pos.x.toFixed(0) + ' · Z ' + sim.pos.z.toFixed(0) + ' — ' +
-        (sim.gait === 'jog' ? 'هرولة' : 'مشي تكتيكي') + '</span></div>' +
+        (sim.crouched ? 'جالس' : sim.gait === 'jog' ? 'هرولة' : 'مشي تكتيكي') + '</span></div>' +
         '<div class="st">' + statusText() + '<br>' + sim.speed.toFixed(1) + ' م/ث</div></div>';
       OPERATORS.forEach(function (op) {
         html += '<div class="team-card"><div class="who"><b>' + op.name + '</b><span>' + op.role +
@@ -778,9 +781,14 @@
       html += '<button class="row-btn" data-act="resume" ' + (sim.mode === 'halted' ? '' : 'disabled') +
         '><span>استئناف التحرك<span class="code">RESUME</span></span><small>' +
         (sim.mode === 'halted' && sim.destination ? 'إلى ' + sim.destination.name : 'لا أمر متوقف') + '</small></button>';
-      html += '<button class="row-btn" data-act="gait"><span>السرعة: ' +
-        (sim.gait === 'jog' ? 'هرولة' : 'مشي تكتيكي') +
-        '<span class="code">PACE</span></span><small>' + L.GAITS[sim.gait].toFixed(1) + ' m/s</small></button>';
+      html += '<button class="row-btn" data-act="gait" ' + (sim.crouched ? 'disabled' : '') +
+        '><span>السرعة: ' + (sim.crouched ? 'مشي جالسًا' : sim.gait === 'jog' ? 'هرولة' : 'مشي تكتيكي') +
+        '<span class="code">PACE</span></span><small>' +
+        (sim.crouched ? 'الهرولة متوقفة أثناء الجلوس' : L.GAITS[sim.gait].toFixed(1) + ' m/s') + '</small></button>';
+      html += '<button class="row-btn" data-act="crouch"><span>' +
+        (sim.crouched ? 'الوقوف' : 'الجلوس') +
+        '<span class="code">CROUCH</span></span><small>' +
+        (sim.crouched ? 'رجوع للوقوف' : 'مشي جالسًا أبطأ وأهدأ') + '</small></button>';
       html += '<button class="row-btn" data-act="return"><span>عودة إلى منطقة الهبوط<span class="code">RETURN TO LZ</span></span><small></small></button>';
       html += '<p class="info-line">الأوامر المعطّلة معطّلة فعلًا — لا زر زينة في هذه اللعبة.</p>';
     } else if (name === 'move') {
@@ -788,7 +796,7 @@
         'تقدر أيضًا <b>تنقر على الأرض</b> مباشرة أو على الخريطة. ' +
         'الوقت تقريبي وأنت تنظر للأمام — المشي الجانبي وللخلف أبطأ.</p>';
       L.NAV_POINTS.forEach(function (np) {
-        var plan = L.planRoute(sim.pos.x, sim.pos.z, np.x, np.z, L.GAITS[sim.gait]);
+        var plan = L.planRoute(sim.pos.x, sim.pos.z, np.x, np.z, sim.baseSpeed());
         html += '<button class="row-btn" data-nav="' + np.id + '"><span>' + np.name +
           '<span class="code">' + np.code + '</span></span>' +
           '<span class="meta">' +
@@ -828,7 +836,7 @@
       html += '<button class="row-btn" data-act="unpause"><span>استئناف العملية<span class="code">RESUME</span></span><small></small></button>';
       html += '<button class="row-btn" data-act="inspect"><span>فحص الشخصية<span class="code">INSPECT CHARACTER</span></span><small>' +
         (inspect.on ? 'يعمل — اضغط للإيقاف' : 'عرض خارجي') + '</small></button>';
-      html += '<button class="row-btn" data-act="layout"><span>تعديل مكان الأزرار<span class="code">HUD LAYOUT</span></span><small>سحب + تكبير/تصغير</small></button>';
+      html += '<button class="row-btn" data-act="layout"><span>تعديل مكان الأزرار<span class="code">HUD LAYOUT</span></span><small>كل الأزرار + الجلوس + الترس</small></button>';
       html += '<button class="row-btn" data-act="tutorial"><span>طريقة اللعب<span class="code">HOW TO PLAY</span></span><small>3 خطوات</small></button>';
       html += '<button class="row-btn" data-act="sound"><span>الصوت: ' + (settings.sound ? 'يعمل' : 'صامت') +
         '<span class="code">SOUND</span></span><small>نقرات وخطوات فقط</small></button>';
@@ -846,6 +854,7 @@
         '<span class="code">GYRO SENSITIVITY</span></label>' +
         '<div class="sens-ctl"><input id="gyro-sens-slider" type="range" min="0.4" max="2.5" step="0.05" value="' +
         settings.gyroSens + '"><b id="gyro-sens-val">' + settings.gyroSens.toFixed(2) + '×</b></div></div>';
+      html += '<p class="info-line">اتجاه الجيروسكوب: <b>يمين/يسار معكوسة</b> كما طلبت، وفوق/تحت كما هي. الحركة منقّاة من رعشة اليد وتقف تمامًا إذا ثبّتّ الهاتف.</p>';
       html += '<p class="info-line">جودة العرض الحالية: <b>' + QUALITY[qualityStep].label + '</b>' +
         ' (تتكيف تلقائيًا لحماية سلاسة الإطارات) · ' + fpsNow.toFixed(0) + ' FPS</p>';
       html += '<button class="row-btn" data-act="restart"><span>إعادة العملية من الصفر<span class="code">RESTART</span></span><small></small></button>';
@@ -862,7 +871,7 @@
     $('#sheet-title').innerHTML = PANEL_TITLES[name][0] + '<small>' + PANEL_TITLES[name][1] + '</small>';
     $('#sheet').hidden = false;
     $('#sheet-scrim').hidden = false;
-    document.querySelectorAll('#command-bar button').forEach(function (b) {
+    document.querySelectorAll('#command-bar button, #btn-settings').forEach(function (b) {
       b.classList.toggle('active', b.dataset.panel === name);
     });
     if (name === 'pause') sim.setPaused(true);
@@ -874,10 +883,10 @@
     openPanelName = null;
     $('#sheet').hidden = true;
     $('#sheet-scrim').hidden = true;
-    document.querySelectorAll('#command-bar button').forEach(function (b) { b.classList.remove('active'); });
+    document.querySelectorAll('#command-bar button, #btn-settings').forEach(function (b) { b.classList.remove('active'); });
   }
-  document.querySelectorAll('#command-bar button').forEach(function (b) {
-    b.addEventListener('click', function () { openPanel(b.dataset.panel); });
+  document.querySelectorAll('#command-bar button, #btn-settings').forEach(function (b) {
+    b.addEventListener('click', function () { if (!layoutEdit.on) openPanel(b.dataset.panel); });
   });
   $('#sheet-close').addEventListener('click', closePanel);
   $('#sheet-scrim').addEventListener('pointerdown', function () { closePanel(); });
@@ -913,6 +922,7 @@
     else if (act === 'halt') { sim.halt(); renderPanel('command'); }
     else if (act === 'resume') { sim.resume(); closePanel(); }
     else if (act === 'gait') { sim.toggleGait(); renderPanel('command'); }
+    else if (act === 'crouch') { toggleCrouchUI(); renderPanel('command'); }
     else if (act === 'return') { sim.returnToStart(); refreshPathLine(); closePanel(); }
     else if (act === 'unpause') { closePanel(); }
     else if (act === 'gyro') {
@@ -928,15 +938,30 @@
       if (settings.sound) ensureAudio();
       save(); renderPanel('pause');
     } else if (act === 'restart') {
-      sim.restart(); gait.reset(sim.pos, look.yaw); comms = []; refreshPathLine(); save(); closePanel();
+      sim.restart(); gait.reset(sim.pos, look.yaw); comms = []; syncCrouchButton(); refreshPathLine(); save(); closePanel();
       toast('عملية جديدة — أنت في منطقة الهبوط');
     } else if (act === 'wipe') {
       try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
-      sim.restart(); comms = []; refreshPathLine(); closePanel();
+      sim.restart(); comms = []; syncCrouchButton(); refreshPathLine(); closePanel();
       toast('مُسح التقدم المحفوظ وبدأنا من الصفر');
     }
   });
 
+  function syncCrouchButton() {
+    var b = $('#btn-crouch');
+    b.classList.toggle('active', sim.crouched);
+    b.setAttribute('aria-pressed', sim.crouched ? 'true' : 'false');
+  }
+  function toggleCrouchUI() {
+    sim.toggleCrouch();
+    syncCrouchButton();
+    drainEvents(); refreshHint(); save();
+  }
+  $('#btn-crouch').addEventListener('click', function () {
+    if (!started || layoutEdit.on) return;
+    click();
+    toggleCrouchUI();
+  });
   function issueMove(x, z, name) {
     var plan = sim.orderMove(x, z, name);
     refreshPathLine();
@@ -945,7 +970,7 @@
   /* Ground tap = preview only. Commander moves ONLY after «اذهب هنا». */
   var pendingDest = null;
   function setPendingDest(x, z) {
-    var plan = L.planRoute(sim.pos.x, sim.pos.z, x, z, L.GAITS[sim.gait]);
+    var plan = L.planRoute(sim.pos.x, sim.pos.z, x, z, sim.baseSpeed());
     if (!plan.ok) { toast(plan.message, 3800); clearPendingDest(); return plan; }
     pendingDest = { x: x, z: z, distance: plan.distance };
     previewMarker.position.set(x, L.groundHeightAt(x, z), z);
@@ -1199,11 +1224,13 @@
      survives size changes) and applies immediately. */
   var layoutEdit = { on: false, work: null, sel: null, drag: null };
   function layoutElements() {
-    var els = [{ key: 'joystick', el: joyEl, name: 'عصا الحركة', base: 128 }];
+    var els = [{ key: 'joystick', el: joyEl, name: 'عصا الحركة', base: 128, h: 128 }];
     document.querySelectorAll('#command-bar button').forEach(function (b) {
       els.push({ key: b.dataset.panel, el: b,
-        name: b.querySelector('span').textContent, base: 76 });
+        name: b.querySelector('span').textContent, base: 76, h: 66 });
     });
+    els.push({ key: 'crouch', el: $('#btn-crouch'), name: 'جلوس', base: 76, h: 72 });
+    els.push({ key: 'settings', el: $('#btn-settings'), name: 'الإعدادات', base: 46, h: 46 });
     return els;
   }
   function snapshotLayout() {
@@ -1221,9 +1248,7 @@
       bar.classList.remove('custom-layout');
       layoutElements().forEach(function (it) {
         it.el.style.cssText = '';
-        if (it.key !== 'joystick') {
-          var sp = it.el.querySelector('span'); if (sp) sp.style.fontSize = '';
-        }
+        var sp = it.el.querySelector('span'); if (sp) sp.style.fontSize = '';
       });
       joyKnob.style.width = ''; joyKnob.style.height = '';
       return;
@@ -1233,7 +1258,7 @@
       var L2 = layout[it.key]; if (!L2) return;
       var sc = Math.max(0.7, Math.min(1.5, L2.s || 1));
       var w = it.base * sc;
-      var h = it.key === 'joystick' ? 128 * sc : 66 * sc;
+      var h = (it.h || 66) * sc;
       var x = Math.max(0, Math.min(window.innerWidth - w, L2.fx * window.innerWidth));
       var y = Math.max(0, Math.min(window.innerHeight - h, L2.fy * window.innerHeight));
       it.el.style.position = 'fixed';
@@ -1244,6 +1269,8 @@
         it.el.style.height = h + 'px';
         joyKnob.style.width = (56 * sc) + 'px';
         joyKnob.style.height = (56 * sc) + 'px';
+      } else if (it.key === 'settings') {
+        it.el.style.height = h + 'px';
       } else {
         it.el.style.minHeight = h + 'px';
         var sp2 = it.el.querySelector('span');
@@ -1263,11 +1290,15 @@
     layoutEdit.on = true;
     layoutEdit.work = settings.layout
       ? JSON.parse(JSON.stringify(settings.layout)) : snapshotLayout();
+    var snapNow = snapshotLayout();
+    layoutElements().forEach(function (it) {
+      if (!layoutEdit.work[it.key]) layoutEdit.work[it.key] = snapNow[it.key];
+    });
     applyLayout(layoutEdit.work);
     document.body.classList.add('layout-editing');
     $('#layout-editor').hidden = false;
     selectLayoutItem(layoutElements()[3]); /* MOVE preselected */
-    toast('اسحب الأزرار والعصا لمكانها، وكبّر أو صغّر بـ + و −');
+    toast('اسحب أي زر أو العصا أو الجلوس أو الترس، وكبّر أو صغّر بـ + و −');
   }
   function endLayoutEditor() {
     layoutEdit.on = false; layoutEdit.drag = null;
@@ -1335,29 +1366,19 @@
      (next sensor event is captured, not applied). HTTPS required by
      the platform; permission requested from the toggle tap where the
      API exists (iOS/new Chrome), Android Chrome fires directly. */
-  var gyro = { active: false, last: null, rebase: true, smoothA: 0, smoothB: 0 };
+  var gyro = { active: false, rebase: true };
+  var gyroFilter = L.createGyroFilter();
   function gyroHandler(e) {
     if (e.alpha == null || e.beta == null) return;
-    if (gyro.rebase || !gyro.last) {
-      gyro.last = { alpha: e.alpha, beta: e.beta };
-      gyro.rebase = false;
-      gyro.smoothA = 0; gyro.smoothB = 0;
-      return;
-    }
-    var dA = e.alpha - gyro.last.alpha;
-    while (dA > 180) dA -= 360;
-    while (dA < -180) dA += 360;
-    var dB = e.beta - gyro.last.beta;
-    gyro.last = { alpha: e.alpha, beta: e.beta };
-    if (!started || openPanelName || inspect.on) return; /* tracked, not applied */
-    if (Math.abs(dA) < 0.02) dA = 0; /* tiny deadzone */
-    if (Math.abs(dB) < 0.02) dB = 0;
-    gyro.smoothA += (dA - gyro.smoothA) * 0.55;
-    gyro.smoothB += (dB - gyro.smoothB) * 0.55;
-    var k = Math.PI / 180 * settings.gyroSens;
+    if (gyro.rebase) { gyroFilter.rebase(); gyro.rebase = false; }
+    var nowMs = (typeof e.timeStamp === 'number' && e.timeStamp > 0)
+      ? e.timeStamp : performance.now();
+    var apply = started && !openPanelName && !inspect.on;
+    var d = gyroFilter.push(e.alpha, e.beta, nowMs, settings.gyroSens, apply);
+    if (!apply || (d.dyaw === 0 && d.dpitch === 0)) return;
     lookAnim = null;
-    look.yaw += gyro.smoothA * k;    /* turn phone right -> view right */
-    look.pitch += gyro.smoothB * k;  /* tilt top away -> look up */
+    look.yaw += d.dyaw;      /* v6: left/right inverted vs v5 */
+    look.pitch += d.dpitch;  /* up/down unchanged */
     look.pitch = Math.max(-1.40, Math.min(1.22, look.pitch));
   }
   function gyroStart() {
@@ -1368,6 +1389,7 @@
   }
   function gyroStop() {
     gyro.active = false;
+    gyroFilter.rebase();
     window.removeEventListener('deviceorientation', gyroHandler);
   }
   function gyroUnavailable(msg) {
@@ -1484,23 +1506,27 @@
     team: 'هذا فريقك — اضغط أي زر تحت للرجوع للعب',
     objectives: 'أهدافك بالترتيب — الهدف الحالي مضيء بالأزرق',
     comms: 'تقارير العملية — اضغط أي زر تحت للرجوع للعب',
-    pause: 'العملية متوقفة — اضغط «استئناف العملية» للمتابعة'
+    pause: 'الإعدادات مفتوحة والعملية متوقفة — اضغط «استئناف العملية» للمتابعة'
   };
   function hintText() {
     if (!started) return '';
     if (pendingDest) return 'حددت وجهة — اضغط «اذهب هنا» للتأكيد أو «إلغاء»';
     if (openPanelName && PANEL_HINTS[openPanelName]) return PANEL_HINTS[openPanelName];
     if (hintFlash && performance.now() < hintFlash.until) return hintFlash.text;
-    if (sim.paused) return 'متوقف مؤقتًا — اضغط «إيقاف» ثم «استئناف العملية»';
+    if (sim.paused) return 'متوقف مؤقتًا — افتح ترس الإعدادات فوق يسار ثم «استئناف العملية»';
     if (sim.mode === 'manual')
-      return 'تحكم يدوي — اترك العصا للوقوف';
+      return sim.crouched
+        ? 'تمشي جالسًا — اترك العصا للوقوف، و«جلوس» للقيام'
+        : 'تحكم يدوي — اترك العصا للوقوف';
     if (sim.mode === 'moving')
-      return 'القائد يتحرك نحو ' + (sim.destination ? sim.destination.name : 'الوجهة') +
-        ' — اسحب للنظر';
+      return 'القائد يتحرك' + (sim.crouched ? ' جالسًا' : '') + ' نحو ' +
+        (sim.destination ? sim.destination.name : 'الوجهة') + ' — اسحب للنظر';
     if (sim.mode === 'halted') return 'القائد متوقف — اضغط «أوامر» ثم «استئناف التحرك»';
+    if (sim.crouched)
+      return 'جالس — العصا للمشي جالسًا، أو «تحرّك» لوجهة، و«جلوس» للوقوف';
     if (sim.missionDone) return 'اكتملت العملية — تحرّك بحرية بـ«تحرّك» أو أعد من «الأهداف»';
     var obj = sim.currentObjective();
-    return '«تحرّك» لوجهة، أو العصا اليسرى بنفسك';
+    return '«تحرّك» لوجهة، أو العصا اليسرى بنفسك، و«جلوس» تحت يمين';
   }
   function refreshHint() {
     var el = $('#hint');
@@ -1555,7 +1581,7 @@
   $('#btn-report-restart').addEventListener('click', function () {
     $('#report').hidden = true;
     reportShown = false;
-    sim.restart(); comms = []; refreshPathLine(); save();
+    sim.restart(); comms = []; syncCrouchButton(); refreshPathLine(); save();
   });
 
   /* ---------------- Start --------------------------------------------- */
@@ -1578,6 +1604,9 @@
     $('#command-bar').hidden = false;
     $('#crosshair').hidden = false;
     $('#joystick').hidden = false;
+    $('#btn-crouch').hidden = false;
+    $('#btn-settings').hidden = false;
+    syncCrouchButton();
     applyLayout(settings.layout);
     refreshHint();
     if (!settings.tutorialSeen) showTutorial();
@@ -1661,10 +1690,10 @@
         renderPosCur.x + Math.sin(ia) * inspect.dist,
         renderPosCur.y + inspect.height,
         renderPosCur.z + Math.cos(ia) * inspect.dist);
-      camera.lookAt(renderPosCur.x, renderPosCur.y + 0.95, renderPosCur.z);
+      camera.lookAt(renderPosCur.x, renderPosCur.y + 0.95 - 0.34 * sim.crouchK, renderPosCur.z);
     } else {
       var yaw = renderLook.yaw;
-      var eyeY = renderPosCur.y + 1.65 + smoothBob * 0.22; /* v5: calmer head */
+      var eyeY = renderPosCur.y + sim.eyeHeight() + smoothBob * 0.22 * (1 - 0.5 * sim.crouchK); /* v5 calmer head, v6 crouch eye */
       var camX = renderPosCur.x + Math.sin(yaw) * 0.08;
       var camZ = renderPosCur.z + Math.cos(yaw) * 0.08;
       /* camera collision: keep the eye out of obstacle AABBs */
@@ -1748,6 +1777,9 @@
         groundY: L.groundHeightAt(sim.pos.x, sim.pos.z),
         footsteps: footstepCount, inspect: inspect.on,
         aimSens: settings.aimSens, sprintK: sprintK,
+        crouched: sim.crouched, crouchK: sim.crouchK, eyeHeight: sim.eyeHeight(),
+        capsuleTop: physics.capsuleTop(), baseSpeed: sim.baseSpeed(),
+        gyroVelYaw: gyroFilter.velYawDegS, gyroVelPitch: gyroFilter.velPitchDegS,
         gyroOn: settings.gyroOn, gyroActive: gyro.active, gyroSens: settings.gyroSens,
         manual: { x: sim.manual.x, z: sim.manual.z, active: sim.manual.active },
         layout: settings.layout, layoutEditing: layoutEdit.on,

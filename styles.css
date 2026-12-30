@@ -19,9 +19,9 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:var(--navy);
 /* HUD */
 #hud{position:fixed;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top,0px) + 6px) 10px 0;
   pointer-events:none;z-index:5}
-#compass{width:100%;height:34px;display:block;background:linear-gradient(180deg,rgba(6,12,20,.72),rgba(6,12,20,.25));
+#compass{width:calc(100% - 56px);margin-left:auto;height:34px;display:block;background:linear-gradient(180deg,rgba(6,12,20,.72),rgba(6,12,20,.25));
   border:1px solid var(--line);border-radius:10px}
-#objective-line{margin-top:6px;background:var(--panel);border:1px solid var(--line);border-radius:10px;
+#objective-line{margin-top:6px;margin-left:56px; /* clear of settings gear */background:var(--panel);border:1px solid var(--line);border-radius:10px;
   padding:7px 10px;font-size:14px;display:flex;gap:8px;align-items:center}
 .obj-tag{background:rgba(94,168,230,.2);color:var(--blue);border:1px solid var(--line);
   border-radius:6px;padding:1px 7px;font-size:11px;font-weight:700}
@@ -59,6 +59,29 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:var(--navy);
   background:radial-gradient(circle at 35% 30%,rgba(220,238,252,.55),rgba(94,168,230,.34) 55%,rgba(20,38,58,.55));
   border:1.5px solid rgba(200,228,250,.65);box-shadow:0 4px 16px rgba(0,0,0,.45)}
 #joystick.active{border-color:rgba(159,208,138,.8)}
+/* Settings gear: small top-left (Nabil v6), compass shifted right */
+#btn-settings{position:fixed;left:10px;top:calc(env(safe-area-inset-top,0px) + 6px);
+  width:46px;height:46px;border-radius:14px;z-index:13;cursor:pointer; /* above sheet+scrim: tap again closes settings */
+  appearance:none;border:1.5px solid var(--line);background:var(--panel);color:var(--blue);
+  display:flex;align-items:center;justify-content:center;touch-action:manipulation;
+  box-shadow:0 4px 16px rgba(0,0,0,.4)}
+#btn-settings svg{width:26px;height:26px}
+#btn-settings:active{transform:scale(.93)}
+#btn-settings.active{background:rgba(34,70,108,.97);border-color:#8fc6f2;color:#bfe0fa}
+/* Crouch toggle: big glass, bottom-right thumb, clear of hint/stack */
+#btn-crouch{position:fixed;right:8px;bottom:calc(env(safe-area-inset-bottom,0px) + 22px);
+  width:76px;min-height:72px;border-radius:16px;z-index:8;cursor:pointer;
+  appearance:none;border:1.5px solid var(--line);background:var(--panel);color:var(--text);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  padding:6px 1px 5px;touch-action:manipulation;box-shadow:0 4px 16px rgba(0,0,0,.4)}
+#btn-crouch svg{width:25px;height:25px;color:var(--blue)}
+#btn-crouch span{font-size:14px;font-weight:800;line-height:1.15}
+#btn-crouch b{font-size:8px;letter-spacing:.5px;color:var(--muted);direction:ltr;font-weight:700}
+#btn-crouch:active{transform:scale(.94)}
+#btn-crouch.active{background:linear-gradient(180deg,rgba(52,96,64,.95),rgba(36,72,48,.95));
+  border-color:rgba(159,208,138,.85);box-shadow:0 0 0 2px rgba(159,208,138,.35) inset,0 4px 18px rgba(60,140,80,.35)}
+#btn-crouch.active svg{color:#cdeebd}
+#btn-crouch.active b{color:var(--ok)}
 #layout-editor{position:fixed;top:calc(env(safe-area-inset-top,0px) + 118px);left:50%;
   transform:translateX(-50%);z-index:30;display:flex;align-items:center;gap:7px;
   background:rgba(8,18,30,.94);border:1.5px solid rgba(159,208,138,.65);border-radius:16px;
@@ -69,7 +92,7 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:var(--navy);
   font-size:15px;font-weight:800;padding:11px 14px;min-height:48px;min-width:48px}
 #layout-editor button:active{transform:scale(.95)}
 #layout-save{background:linear-gradient(180deg,#3d6b4a,#2c5238);color:#eef7ea;border-color:rgba(159,208,138,.7)}
-body.layout-editing #command-bar button,body.layout-editing #joystick{
+body.layout-editing #command-bar button,body.layout-editing #joystick,body.layout-editing #btn-crouch,body.layout-editing #btn-settings{
   outline:2px dashed rgba(255,217,138,.85);outline-offset:2px;touch-action:none}
 body.layout-editing .layout-selected{outline:3px solid #9fd08a!important}
 #command-bar.custom-layout{position:static;transform:none;display:block}
@@ -206,8 +229,8 @@ button.ghost{width:100%;appearance:none;border:1px solid var(--line);background:
   padding:16px;min-height:60px;touch-action:manipulation}
 #btn-tutorial-done:active{transform:scale(.98)}
 
-#confirm-chip{position:fixed;left:calc(50% + 34px);transform:translateX(-50%);
-  bottom:calc(env(safe-area-inset-bottom,0px) + 84px);z-index:9;display:flex;align-items:center;gap:9px;
+#confirm-chip{position:fixed;left:calc(50% - 20px);transform:translateX(-50%);
+  bottom:calc(env(safe-area-inset-bottom,0px) + 108px);z-index:9;display:flex;align-items:center;gap:9px;
   background:rgba(8,18,30,.94);border:1.5px solid rgba(159,208,138,.65);border-radius:16px;
   padding:9px 11px;box-shadow:0 10px 34px rgba(0,0,0,.55);max-width:94vw}
 #confirm-label{font-size:14px;font-weight:700;padding-inline-start:5px;white-space:nowrap}

@@ -72,6 +72,11 @@
   ];
 
   var GAITS = { walk: 2.2, jog: 4.4 }; // m/s, forward speed
+  /* Crouch (Nabil v6 «ضيف زر الجلوس و للمشي جالسا»): toggle standard,
+     crouch-walk ~59% of walk speed, eye 1.65 -> 1.12 m, jog disabled
+     while crouched. Transition smoothed over ~0.28 s (crouchK 0..1). */
+  var CROUCH_SPEED = 1.3;
+  var EYE_STAND = 1.65, EYE_CROUCH = 1.12;
 
   /* Training terrain (Phase 1 physics tests in-world): a ramp +
      platform on the west strip and an uneven gravel patch east.
@@ -396,6 +401,9 @@
       locomotion: { state: 'idle', labelAr: LOCO_LABELS.idle, relDeg: 0, scale: 1 },
       speed: 0,
       gait: 'walk',
+      crouched: false,
+      crouchK: 0,              // 0 standing .. 1 fully crouched (smoothstepped)
+      crouchPhase: 0,          // linear phase; crouchK = smoothstep(phase)
       mode: 'idle',            // idle | moving | halted | manual
       manual: { x: 0, z: 0, tx: 0, tz: 0, active: false }, // joystick target tx/tz, smoothed x/z
       prevPos: { x: START.x, y: 0, z: START.z }, // state before last fixed step (render interpolation)
@@ -422,10 +430,25 @@
     sim.attachPhysics = function (phys) {
       sim.physics = phys;
       phys.teleport(sim.pos.x, groundHeightAt(sim.pos.x, sim.pos.z), sim.pos.z);
+      if (phys.setCrouch) phys.setCrouch(sim.crouchK);
     };
 
+    sim.baseSpeed = function () {
+      return sim.crouched ? CROUCH_SPEED : GAITS[sim.gait];
+    };
+    sim.eyeHeight = function () {
+      return EYE_STAND + (EYE_CROUCH - EYE_STAND) * sim.crouchK;
+    };
+    sim.toggleCrouch = function () {
+      sim.crouched = !sim.crouched;
+      if (sim.crouched && sim.gait === 'jog') sim.gait = 'walk';
+      emit('crouch', sim.crouched
+        ? 'جالس — امشِ بالعصا أو اختر وجهة، والهرولة متوقفة أثناء الجلوس'
+        : 'وقوف — رجعنا للوضع الطبيعي');
+      return sim.crouched;
+    };
     sim.orderMove = function (x, z, name) {
-      var plan = planRoute(sim.pos.x, sim.pos.z, x, z, GAITS[sim.gait]);
+      var plan = planRoute(sim.pos.x, sim.pos.z, x, z, sim.baseSpeed());
       if (!plan.ok) {
         sim.stats.ordersRejected++;
         emit('order-rejected', plan.message, { reason: plan.reason });
@@ -475,6 +498,10 @@
       return sim.manual;
     };
     sim.toggleGait = function () {
+      if (sim.crouched) {
+        emit('crouch', 'الهرولة متوقفة أثناء الجلوس — قف أولًا بزر «جلوس»');
+        return sim.gait;
+      }
       sim.gait = sim.gait === 'walk' ? 'jog' : 'walk';
       emit('gait', sim.gait === 'jog' ? 'السرعة: هرولة' : 'السرعة: مشي تكتيكي');
       return sim.gait;
@@ -520,6 +547,17 @@
       dt = Math.min(dt, 0.05); // stable integration step cap
       sim.prevPos.x = sim.pos.x; sim.prevPos.y = sim.pos.y; sim.prevPos.z = sim.pos.z;
       sim.clock += dt;
+      /* crouch transition 0.42 s smoothstep: eye/body velocity is
+         zero at both ends — chained smooth, no jump/rebound (v6
+         smoothness priority). Toggling mid-way reverses the phase. */
+      var crouchTarget = sim.crouched ? 1 : 0;
+      if (sim.crouchPhase !== crouchTarget) {
+        sim.crouchPhase = clamp(sim.crouchPhase +
+          clamp(crouchTarget - sim.crouchPhase, -dt / 0.42, dt / 0.42), 0, 1);
+        var cp = sim.crouchPhase;
+        sim.crouchK = cp * cp * (3 - 2 * cp);
+        if (sim.physics && sim.physics.setCrouch) sim.physics.setCrouch(sim.crouchK);
+      }
       /* joystick magnitude/direction smoothing (fast exponential,
          tau ~60ms): thumb noise never reaches the physics steering */
       var mk = 1 - Math.exp(-dt * 16);
@@ -537,7 +575,7 @@
         var dx = sy * mz - cy * mx, dz = cy * mz + sy * mx;
         var mHeading = Math.atan2(dx, dz);
         sim.locomotion = locomotionFor(sim.facingYaw, mHeading);
-        targetSpeed = GAITS[sim.gait] * mag * sim.locomotion.scale;
+        targetSpeed = sim.baseSpeed() * mag * sim.locomotion.scale;
         desiredVx = dx / mag * targetSpeed;
         desiredVz = dz / mag * targetSpeed;
       } else if (sim.mode === 'moving' && sim.path) {
@@ -555,7 +593,7 @@
             /* slow for sharp turns and for final approach (real decel) */
             var turnFactor = clamp(1 - Math.abs(dh) / 1.6, 0.25, 1);
             sim.locomotion = locomotionFor(sim.facingYaw, desired);
-            targetSpeed = GAITS[sim.gait] * turnFactor * sim.locomotion.scale;
+            targetSpeed = sim.baseSpeed() * turnFactor * sim.locomotion.scale;
             if (isFinal) targetSpeed = Math.min(targetSpeed, Math.max(0.45, d * 0.9));
             desiredVx = Math.sin(desired) * targetSpeed;
             desiredVz = Math.cos(desired) * targetSpeed;
@@ -631,7 +669,7 @@
     };
     sim.serialize = function () {
       return {
-        pos: sim.pos, heading: sim.heading, gait: sim.gait, clock: sim.clock,
+        pos: sim.pos, heading: sim.heading, gait: sim.gait, crouched: sim.crouched, clock: sim.clock,
         objectiveIndex: sim.objectiveIndex, objectiveTimes: sim.objectiveTimes,
         missionDone: sim.missionDone, stats: sim.stats
       };
@@ -639,6 +677,8 @@
     sim.restart = function () {
       var fresh = createSim();
       sim.pos = fresh.pos; sim.heading = fresh.heading; sim.speed = 0;
+      sim.crouched = false; sim.crouchK = 0; sim.crouchPhase = 0; sim.gait = 'walk';
+      if (sim.physics && sim.physics.setCrouch) sim.physics.setCrouch(0);
       sim.vel = { x: 0, z: 0 };
       if (sim.physics) sim.physics.teleport(START.x, 0, START.z);
       sim.mode = 'idle'; sim.path = null; sim.pathIndex = 0; sim.destination = null;
@@ -657,6 +697,7 @@
       }
       if (typeof s.heading === 'number') sim.heading = s.heading;
       if (s.gait === 'jog' || s.gait === 'walk') sim.gait = s.gait;
+      if (s.crouched) { sim.crouched = true; sim.crouchK = 1; sim.crouchPhase = 1; if (sim.gait === 'jog') sim.gait = 'walk'; }
       if (typeof s.clock === 'number') sim.clock = s.clock;
       if (typeof s.objectiveIndex === 'number') {
         sim.objectiveIndex = clamp(s.objectiveIndex | 0, 0, OBJECTIVES.length);
@@ -671,9 +712,66 @@
     } catch (e) { /* corrupt save -> fresh start, never crash */ }
   }
 
+  /* Gyroscope aim filter (pure, Node-tested). Chain (researched):
+     calibration/rebase -> per-event delta -> deadzone (hand tremor)
+     -> invert YAW ONLY (Nabil v6: «عكس جيروسكوب لليمين و اليسار مو
+     فوق و تحت» — pitch sign unchanged from v5) -> sensitivity ->
+     frame-rate-independent low-pass on angular velocity (tau 38 ms,
+     responsive, not mush) -> snap-to-zero tail (no creep/drift when
+     holding still). push() returns look deltas in radians. */
+  var GYRO_TAU = 0.038;        // low-pass time constant, seconds
+  var GYRO_DEAD_DEG_S = 0.8;   // velocity deadzone, deg/s
+  function createGyroFilter() {
+    var last = null, lastT = 0, velA = 0, velB = 0, needRebase = true;
+    return {
+      rebase: function () { needRebase = true; velA = 0; velB = 0; },
+      get velYawDegS() { return velA; },
+      get velPitchDegS() { return velB; },
+      /* apply=false: track baseline only (panel open / inspecting),
+         velocity decays to zero so resuming never jumps. */
+      push: function (alpha, beta, nowMs, sens, apply) {
+        if (alpha == null || beta == null || !isFinite(alpha) || !isFinite(beta))
+          return { dyaw: 0, dpitch: 0 };
+        if (needRebase || !last) {
+          last = { alpha: alpha, beta: beta }; lastT = nowMs;
+          needRebase = false; velA = 0; velB = 0;
+          return { dyaw: 0, dpitch: 0 };
+        }
+        var dt = (nowMs - lastT) / 1000;
+        var dA = alpha - last.alpha;
+        while (dA > 180) dA -= 360;
+        while (dA < -180) dA += 360;
+        var dB = clamp(beta - last.beta, -30, 30);
+        last = { alpha: alpha, beta: beta }; lastT = nowMs;
+        if (dt > 0.30) { velA = 0; velB = 0; return { dyaw: 0, dpitch: 0 }; } // stall: re-baseline
+        dt = clamp(dt, 0.004, 0.10);
+        if (apply === false) { velA = 0; velB = 0; return { dyaw: 0, dpitch: 0 }; }
+        var rawA = dA / dt, rawB = dB / dt;
+        if (Math.abs(rawA) < GYRO_DEAD_DEG_S) rawA = 0;
+        if (Math.abs(rawB) < GYRO_DEAD_DEG_S) rawB = 0;
+        var k = 1 - Math.exp(-dt / GYRO_TAU);
+        velA += (rawA - velA) * k;
+        velB += (rawB - velB) * k;
+        /* snap tail: phone still (raw inside deadzone) -> velocity
+           zeroed and NOT applied. Measured creep without this was
+           0.059 rad after a fast turn; with it, exactly zero, and
+           stopping feels crisp instead of mushy. */
+        if (rawA === 0) velA = 0;
+        if (rawB === 0) velB = 0;
+        var rad = Math.PI / 180 * (sens || 1);
+        return {
+          dyaw: -velA * dt * rad,   /* v6: left/right inverted vs v5 */
+          dpitch: velB * dt * rad   /* up/down unchanged from v5 */
+        };
+      }
+    };
+  }
+
   var api = {
     BOUNDS: BOUNDS, OBSTACLES: OBSTACLES, NAV_POINTS: NAV_POINTS,
     OBJECTIVES: OBJECTIVES, START: START, GAITS: GAITS,
+    CROUCH_SPEED: CROUCH_SPEED, EYE_STAND: EYE_STAND, EYE_CROUCH: EYE_CROUCH,
+    createGyroFilter: createGyroFilter, GYRO_TAU: GYRO_TAU,
     COMMANDER_RADIUS: COMMANDER_RADIUS,
     createSim: createSim, planRoute: planRoute, findPath: findPath,
     pathLength: pathLength, segmentClear: segmentClear,

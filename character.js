@@ -496,7 +496,7 @@
       /* grip target in root-local space via weapon transform */
       _v1.copy(gripLocal).applyMatrix4(_mat);
       arm.wrist.copy(_v1);
-      arm.shoulder.y = 1.47 + bob;
+      arm.shoulder.y = 1.47 + bob - (lastWeapon.shoulderDrop || 0);
       /* FP viewmodel cheat: shoulders come forward/inward with the
          weapon so arms reach the grips without stretching */
       arm.shoulder.x = arm.side * (0.245 - 0.055 * lastWeapon.fpK);
@@ -523,8 +523,10 @@
       root.position.set(rootX, s.pos.y, rootZ);
       root.rotation.set(0, s.facing, 0);
       var bob = s.bob || 0;
+      var crouchK = s.crouchK || 0;
+      var bodyDrop = 0.42 * crouchK; /* pelvis/torso/hips lower, knees bend via IK */
       var hipRel = G.wrap(s.hipYaw - s.facing);
-      pelvisG.position.y = bob;
+      pelvisG.position.y = bob - bodyDrop;
       pelvisG.position.z = Math.min(1, off / 0.30) * 0.02;
       pelvisG.rotation.y = hipRel * 0.85;
       pelvisG.rotation.z = (s.roll || 0) * 0.7;
@@ -534,11 +536,11 @@
       var lat = ax * Math.cos(s.facing) - az * Math.sin(s.facing);
       leanSide += (G.clamp(-lat * 0.012, -0.10, 0.10) - leanSide) *
         (1 - Math.exp(-Math.max(s.dt || 0.016, 0.001) * 8)); // frame-rate independent
-      torsoG.position.y = 1.02 + bob;
+      torsoG.position.y = 1.02 + bob - bodyDrop;
       torsoG.position.z = Math.min(1, off / 0.30) * 0.02;
       var tScale = 1 - 0.10 * Math.min(1, off / 0.30);
       torsoG.scale.set(tScale, tScale, tScale);
-      torsoG.rotation.set((s.lean || 0) + 0.05, -hipRel * 0.55, (s.roll || 0) + leanSide);
+      torsoG.rotation.set((s.lean || 0) + 0.05 + 0.20 * crouchK, -hipRel * 0.55, (s.roll || 0) + leanSide); // crouch: torso pitches forward
       headG.rotation.x = -((s.lean || 0) + 0.05) + G.clamp(-(s.lookPitch || 0), -0.5, 0.85) * 0.45;
       headG.position.y = 0.58 - bob * 0.35; // head stabilization
 
@@ -578,9 +580,10 @@
       wrx = lerp(wrx, 0.60 - pitch * 0.55, sprintK);
       wry = lerp(wry, 0.44, sprintK);
       wrz = lerp(wrz, 0.58, sprintK);
+      var weaponDrop = crouchK * lerp(0.42, 0.53, fpK);
       weapon.position.set(
         wx + sway * (1 + sprintK) + swayYaw * 0.55,
-        wy + bob * 0.30 + /* match camera bob: weapon steady in view */ Math.sin(pitch) * 0.15 * fpK * (1 - sprintK * 0.55) +
+        wy - weaponDrop + bob * 0.30 + /* match camera bob: weapon steady in view */ Math.sin(pitch) * 0.15 * fpK * (1 - sprintK * 0.55) +
           swayPitch * 0.5 - pull * 0.06,
         wz - pull * 0.20);
       var wScale = 1 - 0.16 * fpK;
@@ -589,7 +592,8 @@
              wry + sway * 1.4 + swayYaw * 1.8, wrz, 'YXZ');
       lastWeapon = { x: weapon.position.x, y: weapon.position.y,
         z: weapon.position.z, rotX: _e.x, rotY: _e.y, rotZ: _e.z,
-        sprintK: sprintK, fpK: fpK };
+        sprintK: sprintK, fpK: fpK, crouchK: crouchK,
+        shoulderDrop: weaponDrop };
       weapon.quaternion.setFromEuler(_e);
       _mat.compose(weapon.position, weapon.quaternion, _v4.set(wScale, wScale, wScale));
       gripDistR = poseArm(armR, GRIP_R, bob, sway);
@@ -610,8 +614,8 @@
         /* hip joint rotated by hip yaw relative to chest facing */
         var hx = leg.side * G.HIP_HALF, hz = 0;
         var ch = Math.cos(hipRel), sh = Math.sin(hipRel);
-        leg.hip.set(hx * ch + hz * sh, 0.97 + bob, -hx * sh + hz * ch + legFwd);
-        _v2.set(Math.sin(hipRel) + leg.side * 0.22, -0.15, Math.cos(hipRel)); // knee pole
+        leg.hip.set(hx * ch + hz * sh, 0.97 + bob - bodyDrop, -hx * sh + hz * ch + legFwd - 0.07 * crouchK);
+        _v2.set(Math.sin(hipRel) + leg.side * (0.22 + 0.18 * crouchK), -0.15, Math.cos(hipRel) * (1 + 0.5 * crouchK)); // knee pole: crouch knees drive forward+out
         G.solveKnee(leg.hip, leg.ankle, G.THIGH, G.SHIN, _v2, leg.knee);
         leg.thigh.userData.w = 0.275 - 0.075 * fpK;
         leg.thigh.userData.d = 0.245 - 0.065 * fpK;
