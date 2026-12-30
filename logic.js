@@ -76,6 +76,33 @@
      crouch-walk ~59% of walk speed, eye 1.65 -> 1.12 m, jog disabled
      while crouched. Transition smoothed over ~0.28 s (crouchK 0..1). */
   var CROUCH_SPEED = 1.3;
+  /* Joystick analog zones (v9, researched PUBG/CODM pattern: push
+     further = faster, outer zone = run, no separate sprint button).
+     Smoothstep-interpolated anchors, m/s vs magnitude 0..1:
+     small push slow tactical, ~0.68 full walk 2.2, outer >0.85 run
+     toward jog 4.4. Run flag hysteresis ON 0.85 / OFF 0.76 so the
+     label/weapon never flicker at the threshold; speed itself is a
+     continuous curve (no jump either way). Run excess only counts
+     toward forward movement (strafe/backpedal keep their factors
+     and never sprint sideways/backwards, mobile-FPS standard). */
+  var JOY_ANCHORS = [[0,0],[0.25,0.75],[0.5,1.6],[0.68,2.2],
+                     [0.78,2.75],[0.88,3.85],[1,4.4]];
+  var JOY_RUN_ON = 0.85, JOY_RUN_OFF = 0.76;
+  function joystickSpeed(mag, crouched) {
+    mag = clamp(mag || 0, 0, 1);
+    var sp = 0;
+    for (var i = 1; i < JOY_ANCHORS.length; i++) {
+      if (mag <= JOY_ANCHORS[i][0]) {
+        var a = JOY_ANCHORS[i-1], b = JOY_ANCHORS[i];
+        var t = (mag - a[0]) / (b[0] - a[0]);
+        sp = a[1] + (b[1] - a[1]) * t * t * (3 - 2 * t);
+        break;
+      }
+      sp = JOY_ANCHORS[JOY_ANCHORS.length-1][1];
+    }
+    /* crouched: analog up to walk zone, then hard crouch cap 1.3 */
+    return crouched ? Math.min(sp, GAITS.walk) * (CROUCH_SPEED / GAITS.walk) : sp;
+  }
   var EYE_STAND = 1.65, EYE_CROUCH = 1.12;
 
   /* Training terrain (Phase 1 physics tests in-world): a ramp +
@@ -405,7 +432,8 @@
       crouchK: 0,              // 0 standing .. 1 fully crouched (smoothstepped)
       crouchPhase: 0,          // linear phase; crouchK = smoothstep(phase)
       mode: 'idle',            // idle | moving | halted | manual
-      manual: { x: 0, z: 0, tx: 0, tz: 0, active: false }, // joystick target tx/tz, smoothed x/z
+      manual: { x: 0, z: 0, tx: 0, tz: 0, active: false,
+                zone: 'idle', running: false, targetSpeed: 0 }, // joystick
       prevPos: { x: START.x, y: 0, z: START.z }, // state before last fixed step (render interpolation)
       paused: false,
       path: null,
@@ -441,6 +469,7 @@
     };
     sim.toggleCrouch = function () {
       sim.crouched = !sim.crouched;
+      if (sim.crouched) { sim.manual.running = false; }
       if (sim.crouched && sim.gait === 'jog') sim.gait = 'walk';
       emit('crouch', sim.crouched
         ? 'جالس — امشِ بالعصا أو اختر وجهة، والهرولة متوقفة أثناء الجلوس'
@@ -476,16 +505,23 @@
       emit('resume', 'استئناف التحرك نحو ' + (sim.destination ? sim.destination.name : 'الوجهة'));
       return true;
     };
-    /* Virtual joystick (Nabil v4: fine control in tight places;
-       auto destination movement stays). Vector is facing-relative:
-       x = strafe right, z = forward, magnitude 0..1 = speed fraction
-       of the current walk/jog mode. Touching it cancels auto-move. */
+    /* Virtual joystick (v4 fine control; v9 analog walk+run zones).
+       Vector facing-relative: x = strafe right, z = forward,
+       magnitude = push depth -> joystickSpeed() curve. Touching it
+       cancels auto-move. */
     sim.setManual = function (x, z) {
       var mag = Math.hypot(x, z);
       if (mag > 1) { x /= mag; z /= mag; mag = 1; }
       var wasActive = sim.manual.active;
       sim.manual.tx = x; sim.manual.tz = z; // smoothed toward in update()
       sim.manual.active = mag > 0.12;
+      var fwd = mag > 0.0001 ? z / mag : 0; // forwardness -1..1
+      if (sim.crouched || !sim.manual.active) sim.manual.running = false;
+      else if (mag >= JOY_RUN_ON && fwd > 0.5) sim.manual.running = true;
+      else if (mag < JOY_RUN_OFF || fwd <= 0.35) sim.manual.running = false;
+      sim.manual.zone = !sim.manual.active ? 'idle'
+        : sim.manual.running ? 'run'
+        : mag >= 0.55 ? 'walk' : 'slow';
       if (sim.manual.active && !wasActive) {
         if (sim.mode === 'moving' || sim.mode === 'halted') {
           sim.path = null; sim.pathIndex = 0; sim.destination = null;
@@ -575,7 +611,14 @@
         var dx = sy * mz - cy * mx, dz = cy * mz + sy * mx;
         var mHeading = Math.atan2(dx, dz);
         sim.locomotion = locomotionFor(sim.facingYaw, mHeading);
-        targetSpeed = sim.baseSpeed() * mag * sim.locomotion.scale;
+        var curve = joystickSpeed(mag, sim.crouched);
+        var fwdK = clamp(mz / mag, 0, 1);
+        var cap = sim.crouched ? CROUCH_SPEED : GAITS.walk;
+        /* run excess above walk only toward forward (see anchors) */
+        var dirSpeed = curve <= cap ? curve
+          : cap + (curve - cap) * fwdK;
+        targetSpeed = dirSpeed * sim.locomotion.scale;
+        sim.manual.targetSpeed = targetSpeed;
         desiredVx = dx / mag * targetSpeed;
         desiredVz = dz / mag * targetSpeed;
       } else if (sim.mode === 'moving' && sim.path) {
@@ -824,6 +867,7 @@
     BOUNDS: BOUNDS, OBSTACLES: OBSTACLES, NAV_POINTS: NAV_POINTS,
     OBJECTIVES: OBJECTIVES, START: START, GAITS: GAITS,
     CROUCH_SPEED: CROUCH_SPEED, EYE_STAND: EYE_STAND, EYE_CROUCH: EYE_CROUCH,
+    joystickSpeed: joystickSpeed, JOY_RUN_ON: JOY_RUN_ON, JOY_RUN_OFF: JOY_RUN_OFF,
     createGyroFilter: createGyroFilter, GYRO_TAU: GYRO_TAU,
     quatFromDeviceEuler: quatFromDeviceEuler, deviceViewAngles: deviceViewAngles,
     COMMANDER_RADIUS: COMMANDER_RADIUS,

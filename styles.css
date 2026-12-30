@@ -52,8 +52,17 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:var(--navy);
   border:1.5px solid rgba(160,200,240,.45);
   box-shadow:0 6px 22px rgba(0,0,0,.35),inset 0 0 24px rgba(94,168,230,.12);
   backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px)}
-#joystick::before{content:'';position:absolute;inset:31px;border-radius:50%;
-  border:1px dashed rgba(160,200,240,.30)}
+#joystick::before{content:'';position:absolute;inset:29px;border-radius:50%;
+  border:1.5px dashed rgba(160,200,240,.35);transition:border-color .15s,box-shadow .15s}
+#joystick.walk::before{border-color:rgba(159,208,138,.55)}
+#joystick.run{border-color:rgba(159,208,138,.95);
+  box-shadow:0 0 0 3px rgba(159,208,138,.30),0 6px 22px rgba(0,0,0,.35),inset 0 0 28px rgba(120,220,120,.22)}
+#joystick.run::before{border-style:solid;border-color:rgba(159,208,138,.95);
+  box-shadow:0 0 14px rgba(159,208,138,.45)}
+#joy-label{position:absolute;left:50%;bottom:7px;transform:translateX(-50%);
+  font-size:12px;font-weight:800;color:#cdeebd;pointer-events:none;
+  text-shadow:0 1px 4px rgba(0,0,0,.8);white-space:nowrap}
+#joystick.run #joy-label{color:#eaffdf}
 #joy-knob{position:absolute;left:50%;top:50%;width:56px;height:56px;border-radius:50%;
   transform:translate(-50%,-50%);pointer-events:none;
   background:radial-gradient(circle at 35% 30%,rgba(220,238,252,.55),rgba(94,168,230,.34) 55%,rgba(20,38,58,.55));

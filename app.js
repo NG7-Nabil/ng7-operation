@@ -655,8 +655,9 @@
       if (e.type === 'touchdown') { footstepCount++; footstep(e.speed, sim.crouchK); }
     });
     fpOffset += ((inspect.on ? 0 : 0.30) - fpOffset) * Math.min(1, dt * 6);
-    var sprintTarget = (!inspect.on && !sim.crouched && sim.gait === 'jog' &&
-      (sim.mode === 'moving' || sim.mode === 'manual') && sim.speed > 3.0) ? 1 : 0;
+    var sprintTarget = (!inspect.on && !sim.crouched && sim.speed > 2.6 &&
+      ((sim.mode === 'moving' && sim.gait === 'jog') ||
+       (sim.mode === 'manual' && sim.manual.running))) ? 1 : 0;
     sprintK += (sprintTarget - sprintK) * (1 - Math.exp(-dt / 0.075));
     if (Math.abs(sprintTarget - sprintK) < 0.002) sprintK = sprintTarget;
     if (prevLook && dt > 0.0001) {
@@ -1301,12 +1302,19 @@
      Touching it cancels auto-destination (COMMS says so honestly);
      release = smooth stop through physics decel. */
   var joy = { id: null, x: 0, z: 0 };
-  var joyEl = $('#joystick'), joyKnob = $('#joy-knob');
+  var joyEl = $('#joystick'), joyKnob = $('#joy-knob'), joyLabel = $('#joy-label');
+  function joyZoneUI() {
+    var zone = sim.manual.zone;
+    joyEl.classList.toggle('run', zone === 'run');
+    joyEl.classList.toggle('walk', zone === 'walk' || zone === 'slow');
+    joyLabel.textContent = zone === 'run' ? 'ركض'
+      : zone === 'walk' ? 'مشي' : zone === 'slow' ? 'مشي بطيء' : '';
+  }
   function joySet(ev) {
     var r = joyEl.getBoundingClientRect();
     var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
     var dx = ev.clientX - cx, dy = ev.clientY - cy;
-    var maxR = 40;
+    var maxR = 36; /* knob (r28) stays inside base (r64) at full push */
     var d = Math.hypot(dx, dy);
     if (d > maxR) { dx = dx / d * maxR; dy = dy / d * maxR; d = maxR; }
     joyKnob.style.transform = 'translate(calc(-50% + ' + dx + 'px), calc(-50% + ' + dy + 'px))';
@@ -1319,6 +1327,7 @@
       joy.z = -dy / maxR / mag * scaled;  /* up = forward + */
     }
     sim.setManual(joy.x, joy.z);
+    joyZoneUI();
     drainEvents(); refreshPathLine(); refreshHint();
   }
   function joyRelease() {
@@ -1326,6 +1335,7 @@
     joyEl.classList.remove('active');
     joyKnob.style.transform = 'translate(-50%,-50%)';
     sim.setManual(0, 0);
+    joyZoneUI();
     refreshHint();
   }
   joyEl.addEventListener('pointerdown', function (ev) {
@@ -1649,7 +1659,9 @@
     if (sim.mode === 'manual')
       return sim.crouched
         ? 'تمشي جالسًا — اترك العصا للوقوف، و«جلوس» للقيام'
-        : 'تحكم يدوي — اترك العصا للوقوف';
+        : sim.manual.running
+          ? 'ركض — خفّف دفع العصا للمشي، واتركها للوقوف'
+          : 'مشي — ادفع العصا للآخر للركض، واتركها للوقوف';
     if (sim.mode === 'moving')
       return 'القائد يتحرك' + (sim.crouched ? ' جالسًا' : '') + ' نحو ' +
         (sim.destination ? sim.destination.name : 'الوجهة') + ' — اسحب للنظر';
@@ -1658,7 +1670,7 @@
       return 'جالس — العصا للمشي جالسًا، أو «تحرّك» لوجهة، و«جلوس» للوقوف';
     if (sim.missionDone) return 'اكتملت العملية — تحرّك بحرية بـ«تحرّك» أو أعد من «الأهداف»';
     var obj = sim.currentObjective();
-    return '«تحرّك» لوجهة، أو العصا اليسرى بنفسك، و«جلوس» تحت يمين';
+    return '«تحرّك» لوجهة، أو العصا اليسرى (ادفعها للآخر للركض)، و«جلوس» تحت يمين';
   }
   function refreshHint() {
     var el = $('#hint');
@@ -1915,7 +1927,9 @@
         gyroOn: settings.gyroOn, gyroActive: gyro.active,
         gyroSensYaw: settings.gyroSensYaw, gyroSensPitch: settings.gyroSensPitch,
         gyroInvertYaw: settings.gyroInvertYaw, gyroInvertPitch: settings.gyroInvertPitch,
-        manual: { x: sim.manual.x, z: sim.manual.z, active: sim.manual.active },
+        manual: { x: sim.manual.x, z: sim.manual.z, active: sim.manual.active,
+                  zone: sim.manual.zone, running: sim.manual.running,
+                  targetSpeed: sim.manual.targetSpeed },
         layout: settings.layout, layoutEditing: layoutEdit.on,
         bob: gait.bob, duty: gait.duty, stride: gait.stride,
         renderX: renderPosCur.x, renderY: renderPosCur.y, renderZ: renderPosCur.z,
