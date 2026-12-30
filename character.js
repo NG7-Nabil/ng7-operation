@@ -130,9 +130,16 @@
       mask: std({ color: 0x2c333d, roughness: 0.92 }),
       visor: std({ color: 0xa81a1a, roughness: 0.18, metalness: 0.35,
                    emissive: 0x3d0606, emissiveIntensity: 0.7 }),
-      gun: std({ color: 0x2e333b, roughness: 0.45, metalness: 0.65 }),
-      gunDark: std({ color: 0x1d2127, roughness: 0.55, metalness: 0.55 }),
-      gunTan: std({ color: 0x4e4028, roughness: 0.8 })
+      /* v8 weapon materials (researched HK416/K416): matte black
+         anodised metal vs polymer furniture vs tan accents matching
+         the Vyron carrier; edge-wear steel only on thin highlights */
+      gun: std({ color: 0x363d47, roughness: 0.38, metalness: 0.78 }),
+      gunDark: std({ color: 0x22262d, roughness: 0.48, metalness: 0.68 }),
+      gunPoly: std({ color: 0x191c20, roughness: 0.86, metalness: 0.05 }),
+      gunTan: std({ color: 0x6e5836, roughness: 0.88, metalness: 0.02 }),
+      gunEdge: std({ color: 0x8b96a3, roughness: 0.32, metalness: 0.85 }),
+      gunGlass: std({ color: 0x1c5a78, roughness: 0.05, metalness: 0.9,
+                      emissive: 0x0e3a56, emissiveIntensity: 1.1 })
     };
 
     /* ---------- geometry helpers ---------- */
@@ -305,121 +312,210 @@
     /* ================= WEAPON (assault rifle prop, +Z = muzzle) ==== */
     var weapon = new THREE.Group(); root.add(weapon);
     (function buildRifle() {
-      /* K416 (Delta Force HK416): tall receiver, continuous top rail,
-         free-float quad-rail handguard, 14.5" barrel, birdcage muzzle,
-         curved 30-round magazine, crane stock, flip sights + red dot. */
-      box(weapon, 0.058, 0.105, 0.36, M.gun, 0, 0.005, 0.01);      // tall receiver
-      box(weapon, 0.048, 0.055, 0.30, M.gunDark, 0, -0.045, 0.03); // lower receiver
-      /* continuous top rail receiver->handguard */
-      box(weapon, 0.042, 0.028, 0.72, M.gunDark, 0, 0.072, 0.16);
-      for (var r = 0; r < 13; r++)
-        box(weapon, 0.05, 0.016, 0.028, M.gun, 0, 0.092, -0.16 + r * 0.055);
-      /* quad-rail handguard: core + 4 rails + slots */
-      var hg = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.038, 0.30, 14), M.gun);
-      hg.rotation.x = Math.PI / 2; hg.position.set(0, 0.005, 0.34); weapon.add(hg);
-      box(weapon, 0.082, 0.02, 0.30, M.gunDark, 0, 0.005, 0.34);   // side rails
-      box(weapon, 0.02, 0.082, 0.30, M.gunDark, 0, 0.005, 0.34);   // top/bottom rails
+      /* v8 K416 (Delta Force HK416) — researched proportions/details:
+         HK416 = AR layout + short-stroke piston, tall flattop upper,
+         continuous STANAG top rail, free-float quad-rail handguard,
+         14.5" barrel, flared magwell, ambidextrous controls, wide
+         crane stock, ~74mm wide / 240mm tall (no mag/optic).
+         Modded per Nabil: LPVO, extended curved mag, suppressor,
+         angled foregrip, laser/light, sling. Procedural only.
+         ANCHORS UNCHANGED: optic centre (0,0.165,0.03), muzzle line
+         y=0.012 to z=0.85, grips GRIP_R/GRIP_L — convergence/poses
+         from v5-v7 stay exact. +Z = muzzle, -X = weapon right. */
+      function cylZ(r1, r2, len, mat, x, y, z, segN) {
+        var m = new THREE.Mesh(new THREE.CylinderGeometry(r1, r2, len, segN || 14), mat);
+        m.rotation.x = Math.PI / 2; m.position.set(x, y, z); weapon.add(m); return m;
+      }
+      function cylX(r, len, mat, x, y, z) {
+        var m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 12), mat);
+        m.rotation.z = Math.PI / 2; m.position.set(x, y, z); weapon.add(m); return m;
+      }
+      function abox(w, h, d, mat, x, y, z, rx, ry, rz) {
+        var m = box(weapon, w, h, d, mat, x, y, z);
+        m.rotation.set(rx || 0, ry || 0, rz || 0); return m;
+      }
+
+      /* ---- receiver: tall HK upper + lower, bevelled edges ---- */
+      box(weapon, 0.056, 0.082, 0.34, M.gun, 0, 0.022, 0.005);        // upper receiver
+      box(weapon, 0.048, 0.062, 0.29, M.gunDark, 0, -0.040, 0.020);   // lower receiver
+      [-1, 1].forEach(function (sd) {                                  // bevel strips + wear edge
+        abox(0.014, 0.030, 0.33, M.gun, sd * 0.028, 0.058, 0.005, 0, 0, sd * 0.7);
+        box(weapon, 0.003, 0.006, 0.30, M.gunEdge, sd * 0.034, 0.066, 0.005);
+        box(weapon, 0.004, 0.020, 0.10, M.gunDark, sd * 0.029, -0.010, -0.06); // receiver panel line
+      });
+      box(weapon, 0.052, 0.030, 0.05, M.gun, 0, 0.030, -0.175);       // rear receiver extension
+      /* ejection port (right, -X): inset + cover + shell deflector */
+      box(weapon, 0.006, 0.034, 0.085, M.gunPoly, -0.030, 0.028, 0.055);
+      box(weapon, 0.004, 0.026, 0.070, M.gunDark, -0.033, 0.028, 0.050);
+      abox(0.018, 0.030, 0.035, M.gun, -0.034, 0.030, -0.005, 0, 0.5, 0); // deflector wedge
+      ball(weapon, 0.030, 0.030, 0.045, M.gunDark, -0.036, -0.002, -0.095); // forward assist
+      /* ambidextrous controls (HK416 signature): selector, mag
+         release, bolt catch both sides; takedown pins */
+      [-1, 1].forEach(function (sd) {
+        cylX(0.011, 0.014, M.gunDark, sd * 0.030, -0.032, -0.028);    // selector drum
+        abox(0.010, 0.014, 0.052, M.gunEdge, sd * 0.038, -0.026, -0.048, -0.5, 0, 0); // selector lever
+        box(weapon, 0.012, 0.030, 0.026, M.gunDark, sd * 0.030, -0.048, 0.062);       // mag release
+        box(weapon, 0.010, 0.038, 0.018, M.gunDark, sd * 0.029, -0.018, 0.028);       // bolt catch
+        cylX(0.008, 0.062, M.gunEdge, 0, -0.018, 0.135);              // front takedown pin
+        cylX(0.008, 0.062, M.gunEdge, 0, -0.012, -0.125);             // rear takedown pin
+        box(weapon, 0.003, 0.016, 0.075, M.gunEdge, sd * 0.030, 0.012, -0.055);       // markings
+      });
+      /* flared magwell (HK416) */
+      abox(0.052, 0.075, 0.085, M.gun, 0, -0.088, 0.108, 0.10, 0, 0);
+      abox(0.060, 0.028, 0.098, M.gunDark, 0, -0.122, 0.118, 0.10, 0, 0); // flare lip
+      /* trigger guard: open frame, not a slab + curved trigger */
+      box(weapon, 0.016, 0.012, 0.115, M.gunDark, 0, -0.108, 0.028);
+      abox(0.016, 0.045, 0.014, M.gunDark, 0, -0.088, 0.082, 0.25, 0, 0);
+      abox(0.010, 0.042, 0.012, M.gunPoly, 0, -0.082, 0.018, 0.45, 0, 0); // trigger blade
+
+      /* ---- continuous top rail: base + cross slots ---- */
+      box(weapon, 0.040, 0.020, 0.70, M.gunDark, 0, 0.072, 0.155);
+      for (var r = 0; r < 14; r++)
+        box(weapon, 0.048, 0.014, 0.024, M.gun, 0, 0.089, -0.165 + r * 0.050);
+      box(weapon, 0.003, 0.004, 0.68, M.gunEdge, -0.024, 0.094, 0.155); // rail wear line
+
+      /* ---- free-float quad-rail handguard: octagonal core,
+              M-LOK slots, segmented tan rail covers ---- */
+      var hg = cylZ(0.040, 0.042, 0.30, M.gun, 0, 0.008, 0.335, 8);
+      hg.rotation.z = Math.PI / 8; /* flat faces up/sides */
+      box(weapon, 0.058, 0.058, 0.045, M.gunDark, 0, 0.010, 0.192);   // barrel nut / gas block base
+      box(weapon, 0.040, 0.055, 0.035, M.gun, 0, 0.038, 0.462);       // gas block top
+      cylZ(0.016, 0.016, 0.030, M.gunEdge, 0, 0.052, 0.485, 12);      // gas regulator dial
       for (var s2 = 0; s2 < 5; s2++) {
-        box(weapon, 0.088, 0.026, 0.032, M.gun, 0, 0.005, 0.23 + s2 * 0.058);
-        box(weapon, 0.026, 0.088, 0.032, M.gun, 0, 0.005, 0.23 + s2 * 0.058);
+        var hz = 0.232 + s2 * 0.053;
+        box(weapon, 0.086, 0.022, 0.030, M.gunDark, 0, 0.008, hz);    // side rail lugs
+        box(weapon, 0.022, 0.086, 0.030, M.gunDark, 0, 0.008, hz);    // top/bottom lugs
+        [-1, 1].forEach(function (sd) {
+          box(weapon, 0.006, 0.016, 0.034, M.gunPoly, sd * 0.042, 0.008, hz + 0.026); // M-LOK slot
+          box(weapon, 0.010, 0.038, 0.040, M.gunTan, sd * 0.047, 0.008, hz);          // tan cover segment
+        });
+        box(weapon, 0.034, 0.006, 0.034, M.gunPoly, 0, -0.042, hz + 0.026);           // bottom slot
       }
-      box(weapon, 0.05, 0.09, 0.07, M.gun, 0, 0.01, 0.185);        // gas block
-      [-1, 1].forEach(function (sd) {                              // tan rail covers
-        box(weapon, 0.012, 0.045, 0.20, M.gunTan, sd * 0.045, 0.005, 0.34);
+      [-1, 1].forEach(function (sd) {                                  // QD sling sockets
+        cylX(0.010, 0.010, M.gunEdge, sd * 0.046, -0.020, 0.215);
       });
-      var barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.0135, 0.0135, 0.19, 10), M.gunDark);
-      barrel.rotation.x = Math.PI / 2; barrel.position.set(0, 0.012, 0.575); weapon.add(barrel);
-      /* birdcage muzzle: cylinder + slot rings */
-      var muzzle = new THREE.Mesh(new THREE.CylinderGeometry(0.023, 0.023, 0.075, 12), M.gun);
-      muzzle.rotation.x = Math.PI / 2; muzzle.position.set(0, 0.012, 0.70); weapon.add(muzzle);
-      for (var mz = 0; mz < 3; mz++) {
-        var ring = new THREE.Mesh(new THREE.CylinderGeometry(0.0255, 0.0255, 0.012, 12), M.gunDark);
-        ring.rotation.x = Math.PI / 2; ring.position.set(0, 0.012, 0.678 + mz * 0.024);
-        weapon.add(ring);
-      }
-      /* flip-up sights (folded posts) + red-dot optic */
-      box(weapon, 0.035, 0.045, 0.025, M.gunDark, 0, 0.115, 0.44);
-      box(weapon, 0.035, 0.04, 0.025, M.gunDark, 0, 0.11, -0.14);
-      /* LPVO scope: mount rings, tube, objective bell, turrets, glass */
-      box(weapon, 0.05, 0.045, 0.16, M.gunDark, 0, 0.115, 0.03);   // mount base
-      [-0.03, 0.09].forEach(function (rz) {
-        var ringM = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.009, 8, 18), M.gunDark);
+
+      /* ---- barrel (stepped profile) + suppressor ---- */
+      cylZ(0.0155, 0.0155, 0.07, M.gunDark, 0, 0.012, 0.505, 12);     // barrel step 1
+      cylZ(0.0125, 0.0125, 0.09, M.gun, 0, 0.012, 0.575, 12);         // barrel step 2
+      cylZ(0.020, 0.020, 0.035, M.gunDark, 0, 0.012, 0.632, 12);      // muzzle device under can
+      cylZ(0.0265, 0.0285, 0.185, M.gunDark, 0, 0.012, 0.742, 18);    // suppressor body
+      [0.665, 0.712, 0.800].forEach(function (sz) {
+        cylZ(0.0295, 0.0295, 0.011, M.gun, 0, 0.012, sz, 18);         // weld rings
+      });
+      cylZ(0.018, 0.0265, 0.026, M.gun, 0, 0.012, 0.843, 18);         // front cap taper
+      cylZ(0.0075, 0.0075, 0.006, M.gunPoly, 0, 0.012, 0.856, 10);    // muzzle hole
+      box(weapon, 0.030, 0.005, 0.10, M.gunEdge, 0, 0.039, 0.75);     // suppressor wear flat
+
+      /* ---- flip-up sights (folded) ---- */
+      abox(0.034, 0.040, 0.022, M.gunDark, 0, 0.112, 0.445, -0.15, 0, 0);
+      box(weapon, 0.008, 0.030, 0.008, M.gunEdge, 0, 0.128, 0.448);   // front post
+      abox(0.034, 0.036, 0.022, M.gunDark, 0, 0.108, -0.150, 0.15, 0, 0);
+
+      /* ---- LPVO scope: cantilever mount, slim tube, bells,
+              knurled turrets, magnification ring, glass ---- */
+      box(weapon, 0.046, 0.026, 0.175, M.gunDark, 0, 0.108, 0.028);   // mount base
+      [-0.035, 0.095].forEach(function (rz) {
+        var ringM = new THREE.Mesh(new THREE.TorusGeometry(0.031, 0.0085, 8, 20), M.gunDark);
         ringM.position.set(0, 0.165, rz); weapon.add(ringM);
-        box(weapon, 0.03, 0.045, 0.03, M.gunDark, 0, 0.13, rz);
+        box(weapon, 0.034, 0.042, 0.028, M.gunDark, 0, 0.130, rz);    // ring leg
+        cylX(0.007, 0.052, M.gunEdge, 0, 0.112, rz);                  // mount bolt
       });
-      var optic = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.030, 0.24, 16), M.gun);
-      optic.rotation.x = Math.PI / 2; optic.position.set(0, 0.165, 0.03); weapon.add(optic);
-      var bell = new THREE.Mesh(new THREE.CylinderGeometry(0.040, 0.032, 0.07, 16), M.gun);
-      bell.rotation.x = Math.PI / 2; bell.position.set(0, 0.165, 0.17); weapon.add(bell);
-      var eye = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.030, 0.05, 16), M.gunDark);
-      eye.rotation.x = Math.PI / 2; eye.position.set(0, 0.165, -0.115); weapon.add(eye);
-      var glass = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.008, 16),
-        std({ color: 0x1c4a66, roughness: 0.05, metalness: 0.9,
-              emissive: 0x0d2c44, emissiveIntensity: 0.9 }));
-      glass.rotation.x = Math.PI / 2; glass.position.set(0, 0.165, 0.207); weapon.add(glass);
-      var turret = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.04, 14), M.gunDark);
-      turret.position.set(0, 0.21, 0.03); weapon.add(turret);      // elevation turret
-      var wind = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.035, 14), M.gunDark);
-      wind.rotation.z = Math.PI / 2; wind.position.set(-0.045, 0.165, 0.03); weapon.add(wind);
-      box(weapon, 0.05, 0.02, 0.05, M.gunDark, 0, 0.20, -0.06);    // throw lever base
-      /* curved 30-round magazine */
-      box(weapon, 0.048, 0.075, 0.095, M.gun, 0, -0.085, 0.11);
-      var mag1 = box(weapon, 0.042, 0.17, 0.068, M.gunDark, 0, -0.185, 0.13);
-      mag1.rotation.x = 0.16;
-      var mag2 = box(weapon, 0.042, 0.16, 0.062, M.gunDark, 0, -0.32, 0.175);
-      mag2.rotation.x = 0.38;
-      box(weapon, 0.05, 0.03, 0.08, M.gunTan, 0, -0.40, 0.21);     // extended baseplate (40rd)
-      box(weapon, 0.046, 0.02, 0.07, M.exo, 0, -0.26, 0.155);      // mag window band
-      /* pistol grip + trigger guard + selector + mag release */
-      var grip = box(weapon, 0.044, 0.135, 0.058, M.gunTan, 0, -0.12, -0.05);
-      grip.rotation.x = 0.32;
-      box(weapon, 0.02, 0.055, 0.12, M.gunDark, 0, -0.085, 0.03);
-      box(weapon, 0.016, 0.02, 0.055, M.exo, -0.037, -0.03, -0.02); // selector (right)
-      box(weapon, 0.016, 0.035, 0.03, M.exo, 0.037, -0.045, 0.06);  // mag release
-      box(weapon, 0.016, 0.04, 0.08, M.gunDark, 0.033, 0.02, 0.05); // ejection port
-      /* crane stock: buffer tube, cheek weld, storage body, butt pad */
-      var tube = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.16, 10), M.gunDark);
-      tube.rotation.x = Math.PI / 2; tube.position.set(0, 0.025, -0.24); weapon.add(tube);
-      var stock = box(weapon, 0.052, 0.10, 0.22, M.gunTan, 0, -0.015, -0.36);
-      stock.rotation.x = -0.04;
-      box(weapon, 0.056, 0.045, 0.17, M.gunTan, 0, 0.045, -0.35);  // cheek riser
-      box(weapon, 0.054, 0.15, 0.035, M.pad, 0, -0.035, -0.48);    // butt pad
-      box(weapon, 0.04, 0.03, 0.08, M.gunDark, 0, -0.085, -0.33);  // adjustment lever
-      /* charging handle + forward assist + subtle markings */
-      box(weapon, 0.075, 0.026, 0.045, M.gunDark, 0, 0.045, -0.185);
-      ball(weapon, 0.035, 0.035, 0.05, M.gunDark, -0.035, 0.0, -0.10);
-      box(weapon, 0.004, 0.018, 0.09, M.exo, -0.031, 0.02, 0.02);  // markings R
-      box(weapon, 0.004, 0.014, 0.06, M.exo, 0.031, 0.02, -0.02);  // markings L
-      box(weapon, 0.04, 0.02, 0.03, M.exo, 0, -0.055, 0.42);       // sling mount
-      /* suppressor over the birdcage */
-      var sup = new THREE.Mesh(new THREE.CylinderGeometry(0.0255, 0.027, 0.17, 16), M.gunDark);
-      sup.rotation.x = Math.PI / 2; sup.position.set(0, 0.012, 0.745); weapon.add(sup);
-      var supCap = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.0255, 0.028, 16), M.gun);
-      supCap.rotation.x = Math.PI / 2; supCap.position.set(0, 0.012, 0.842); weapon.add(supCap);
-      [0.685, 0.745, 0.805].forEach(function (sz) {
-        var sring = new THREE.Mesh(new THREE.CylinderGeometry(0.0285, 0.0285, 0.012, 16), M.gun);
-        sring.rotation.x = Math.PI / 2; sring.position.set(0, 0.012, sz); weapon.add(sring);
+      cylZ(0.027, 0.027, 0.235, M.gun, 0, 0.165, 0.028, 18);          // main tube
+      cylZ(0.038, 0.028, 0.075, M.gun, 0, 0.165, 0.168, 18);          // objective bell
+      cylZ(0.039, 0.039, 0.014, M.gunDark, 0, 0.165, 0.202, 18);      // objective rim
+      cylZ(0.033, 0.033, 0.007, M.gunGlass, 0, 0.165, 0.210, 18);     // front glass
+      cylZ(0.020, 0.020, 0.004, M.gunPoly, 0, 0.165, 0.214, 14);      // inner lens depth
+      ball(weapon, 0.012, 0.012, 0.004, M.gunEdge, -0.014, 0.180, 0.215); // glass glint
+      cylZ(0.031, 0.027, 0.055, M.gunDark, 0, 0.165, -0.112, 18);     // ocular bell
+      cylZ(0.028, 0.028, 0.006, M.gunGlass, 0, 0.165, -0.141, 16);    // rear glass
+      cylZ(0.033, 0.033, 0.038, M.gunPoly, 0, 0.165, -0.072, 18);     // magnification ring
+      for (var mr = 0; mr < 8; mr++) {                                 // ring ribs
+        var ma = mr / 8 * Math.PI * 2;
+        box(weapon, 0.008, 0.008, 0.034, M.gunDark,
+          Math.cos(ma) * 0.033, 0.165 + Math.sin(ma) * 0.033, -0.072);
+      }
+      abox(0.010, 0.030, 0.014, M.gunDark, 0, 0.205, -0.072, 0, 0, 0.3); // throw lever
+      var turret = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.026, 0.038, 16), M.gunDark);
+      turret.position.set(0, 0.207, 0.030); weapon.add(turret);       // elevation turret
+      var turCap = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.020, 0.010, 16), M.gun);
+      turCap.position.set(0, 0.230, 0.030); weapon.add(turCap);
+      cylX(0.022, 0.034, M.gunDark, -0.042, 0.165, 0.030);            // windage turret
+      cylX(0.018, 0.010, M.gun, -0.062, 0.165, 0.030);
+      cylX(0.020, 0.026, M.gunDark, 0.038, 0.165, 0.030);             // illumination dial
+
+      /* ---- extended curved magazine: 3 segments, ribs, window ---- */
+      abox(0.042, 0.150, 0.066, M.gunDark, 0, -0.195, 0.132, 0.14, 0, 0);
+      abox(0.042, 0.145, 0.062, M.gunDark, 0, -0.315, 0.172, 0.34, 0, 0);
+      abox(0.040, 0.090, 0.058, M.gunPoly, 0, -0.395, 0.215, 0.52, 0, 0);
+      [[-0.165, 0.124, 0.10], [-0.225, 0.140, 0.18], [-0.290, 0.162, 0.28],
+       [-0.350, 0.190, 0.40], [-0.405, 0.222, 0.52]].forEach(function (rb) {
+        abox(0.047, 0.014, 0.070, M.gun, 0, rb[0], rb[1], rb[2], 0, 0); // mag ribs
       });
-      /* angled foregrip (left hand grips here) */
-      var fg = box(weapon, 0.042, 0.11, 0.06, M.gunTan, 0, -0.085, 0.36);
-      fg.rotation.x = -0.42;
-      box(weapon, 0.05, 0.03, 0.09, M.gunDark, 0, -0.045, 0.35);
-      /* tactical laser/light module on the right rail */
-      rbox(weapon, 0.045, 0.055, 0.11, M.gunDark, -0.062, 0.01, 0.40);
-      var lampLens = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.01, 12),
-        std({ color: 0xfff2cc, emissive: 0xffdf9a, emissiveIntensity: 1.6, roughness: 0.3 }));
-      lampLens.rotation.x = Math.PI / 2; lampLens.position.set(-0.062, 0.02, 0.46); weapon.add(lampLens);
-      ball(weapon, 0.02, 0.02, 0.02, M.red, -0.062, -0.015, 0.455);
-      /* two-point sling: sagging strap from stock to handguard */
+      [-1, 1].forEach(function (sd) {
+        abox(0.004, 0.070, 0.030, M.gunGlass, sd * 0.022, -0.270, 0.158, 0.26, 0, 0); // round window
+      });
+      abox(0.052, 0.030, 0.082, M.gunTan, 0, -0.442, 0.240, 0.55, 0, 0); // extended baseplate
+
+      /* ---- pistol grip: beavertail, grooves, base cap ---- */
+      abox(0.044, 0.135, 0.056, M.gunTan, 0, -0.122, -0.052, 0.30, 0, 0);
+      abox(0.042, 0.045, 0.070, M.gunTan, 0, -0.068, -0.075, 0.15, 0, 0); // beavertail
+      [-0.095, -0.125, -0.155].forEach(function (gy, gi) {
+        abox(0.048, 0.010, 0.050, M.gunPoly, 0, gy, -0.038 - gi * 0.012, 0.30, 0, 0); // grooves
+      });
+      abox(0.050, 0.018, 0.064, M.gunPoly, 0, -0.190, -0.072, 0.30, 0, 0); // grip cap
+
+      /* ---- crane stock: buffer tube, castle nut, wide cheek
+              body, storage caps, butt pad, lever ---- */
+      cylZ(0.020, 0.020, 0.15, M.gunDark, 0, 0.026, -0.240, 12);      // buffer tube
+      cylZ(0.027, 0.027, 0.022, M.gun, 0, 0.026, -0.185, 12);         // castle nut
+      abox(0.054, 0.098, 0.205, M.gunTan, 0, -0.012, -0.362, -0.03, 0, 0); // stock body
+      abox(0.060, 0.042, 0.175, M.gunTan, 0, 0.046, -0.352, -0.03, 0, 0);  // cheek weld (wide)
+      abox(0.050, 0.070, 0.060, M.gunTan, 0, -0.055, -0.285, 0.35, 0, 0);  // stock toe slope
+      [-1, 1].forEach(function (sd) {
+        cylX(0.020, 0.008, M.gunPoly, sd * 0.030, -0.005, -0.415);    // storage caps
+        box(weapon, 0.004, 0.012, 0.120, M.gunPoly, sd * 0.029, 0.018, -0.350); // stock slot
+      });
+      abox(0.056, 0.150, 0.030, M.gunPoly, 0, -0.032, -0.472, -0.03, 0, 0); // butt pad
+      abox(0.058, 0.055, 0.020, M.gunPoly, 0, 0.028, -0.478, 0.25, 0, 0);   // pad top curve
+      box(weapon, 0.038, 0.026, 0.075, M.gunDark, 0, -0.082, -0.330); // adjustment lever
+      /* charging handle wings */
+      box(weapon, 0.082, 0.020, 0.038, M.gunDark, 0, 0.052, -0.188);
+      [-1, 1].forEach(function (sd) {
+        abox(0.026, 0.016, 0.045, M.gunPoly, sd * 0.045, 0.050, -0.195, 0, sd * -0.3, 0);
+      });
+
+      /* ---- angled foregrip + hand stop (left hand anchor) ---- */
+      box(weapon, 0.052, 0.028, 0.095, M.gunDark, 0, -0.048, 0.352);  // mount
+      abox(0.042, 0.105, 0.058, M.gunTan, 0, -0.098, 0.362, -0.40, 0, 0);
+      [-0.075, -0.105, -0.135].forEach(function (fy, fi) {
+        abox(0.047, 0.009, 0.052, M.gunPoly, 0, fy, 0.352 + fi * 0.014, -0.40, 0, 0);
+      });
+      abox(0.046, 0.055, 0.020, M.gunDark, 0, -0.072, 0.428, 0.35, 0, 0); // hand stop
+
+      /* ---- laser/light module (right rail) + pressure pad ---- */
+      rbox(weapon, 0.044, 0.054, 0.115, M.gunDark, -0.064, 0.010, 0.398);
+      cylZ(0.019, 0.021, 0.018, M.gun, -0.064, 0.022, 0.462, 14);     // lamp bezel
+      cylZ(0.015, 0.015, 0.006, M.gunGlass, -0.064, 0.022, 0.472, 12); // lamp lens
+      ball(weapon, 0.016, 0.016, 0.016, M.red, -0.064, -0.014, 0.458); // laser emitter
+      cylX(0.013, 0.012, M.gunEdge, -0.090, 0.010, 0.365);            // adjustment dial
+      box(weapon, 0.040, 0.012, 0.075, M.gunPoly, 0, 0.062, 0.300);   // pressure pad (top)
+      var cablePts = [new THREE.Vector3(-0.055, 0.038, 0.360),
+        new THREE.Vector3(-0.048, 0.058, 0.325),
+        new THREE.Vector3(-0.020, 0.066, 0.305)];
+      weapon.add(new THREE.Mesh(new THREE.TubeGeometry(
+        new THREE.CatmullRomCurve3(cablePts), 10, 0.005, 6), M.gunPoly));
+
+      /* ---- two-point sling: sagging strap stock -> handguard ---- */
       var slingPts = [];
       for (var sp = 0; sp <= 10; sp++) {
         var t = sp / 10;
         slingPts.push(new THREE.Vector3(
-          0.045, -0.06 - Math.sin(t * Math.PI) * 0.16, -0.34 + t * 0.76));
+          0.048, -0.055 - Math.sin(t * Math.PI) * 0.145, -0.335 + t * 0.745));
       }
-      var sling = new THREE.Mesh(
-        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(slingPts), 20, 0.011, 6), M.tanDark);
-      weapon.add(sling);
+      weapon.add(new THREE.Mesh(new THREE.TubeGeometry(
+        new THREE.CatmullRomCurve3(slingPts), 20, 0.010, 6), M.tanDark));
+      box(weapon, 0.030, 0.045, 0.018, M.gunEdge, 0.048, -0.115, 0.040); // sling buckle
     })();
     var GRIP_R = V(0, -0.115, -0.045);   // pistol grip (right hand)
     var GRIP_L = V(0, -0.10, 0.36); // angled foregrip     // handguard (left hand)

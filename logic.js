@@ -731,7 +731,13 @@
      (alpha up -> heading down), so his inverted left/right stays;
      dpitch = +dElevation equals v6's +dBeta (up/down unchanged).
      Chain: rebase -> delta -> deadzone -> sensitivity (separate
-     horizontal/vertical, v7) -> low-pass tau 38ms -> snap tail. */
+     horizontal/vertical, v7) -> low-pass tau 38ms -> snap tail.
+     v8 (Nabil POCO verdict: «الجيرو معكوس في اليسار و اليمين»):
+     independent invert toggles per axis. push(..., invertYaw,
+     invertPitch) flips only that axis' output sign; omitted/false
+     = exact v7 sign. App defaults: invertYaw ON (flipped vs v7,
+     correct for him out of the box), invertPitch OFF (v7 up/down
+     was normal). */
   var GYRO_TAU = 0.038;        // low-pass time constant, seconds
   var GYRO_DEAD_DEG_S = 0.8;   // velocity deadzone, deg/s
   function quatAxis(ax, ay, az, deg) {
@@ -771,7 +777,7 @@
       get velPitchDegS() { return velE; },
       /* apply=false: track baseline only (panel open / inspecting),
          velocity decays to zero so resuming never jumps. */
-      push: function (alpha, beta, gamma, nowMs, sensYaw, sensPitch, apply) {
+      push: function (alpha, beta, gamma, nowMs, sensYaw, sensPitch, apply, invertYaw, invertPitch) {
         if (beta == null || gamma == null ||
             !isFinite(beta) || !isFinite(gamma) ||
             (alpha != null && !isFinite(alpha)))
@@ -807,8 +813,8 @@
         if (rawE === 0) velE = 0;
         var rad = Math.PI / 180;
         return {
-          dyaw: velH * dt * rad * (sensYaw || 1),
-          dpitch: velE * dt * rad * (sensPitch || 1)
+          dyaw: velH * dt * rad * (sensYaw || 1) * (invertYaw ? -1 : 1),
+          dpitch: velE * dt * rad * (sensPitch || 1) * (invertPitch ? -1 : 1)
         };
       }
     };

@@ -25,6 +25,17 @@
     gyroSensPitch: Math.max(0.4, Math.min(2.5,
       (saved && saved.settings &&
         (+saved.settings.gyroSensPitch || +saved.settings.gyroSens)) || 1)),
+    /* v8 gyro invert toggles: horizontal DEFAULT ON = flipped vs v7
+       (his POCO verdict L/R reversed); vertical default OFF = v7
+       up/down (normal). Absent in an old save -> these defaults, so
+       his existing save is fixed out of the box; explicit saved
+       booleans always win. */
+    gyroInvertYaw: (saved && saved.settings &&
+      typeof saved.settings.gyroInvertYaw === 'boolean')
+      ? saved.settings.gyroInvertYaw : true,
+    gyroInvertPitch: (saved && saved.settings &&
+      typeof saved.settings.gyroInvertPitch === 'boolean')
+      ? saved.settings.gyroInvertPitch : false,
     /* v7: «توسيع الرؤية» FOV setting, default 84 (v5 width) */
     fov: Math.max(70, Math.min(100,
       (saved && saved.settings && +saved.settings.fov) || 84)),
@@ -867,11 +878,17 @@
         '<span class="code">GYRO VERTICAL</span></label>' +
         '<div class="sens-ctl"><input id="gyro-sens-pitch-slider" type="range" min="0.4" max="2.5" step="0.05" value="' +
         settings.gyroSensPitch + '"><b id="gyro-sens-pitch-val">' + settings.gyroSensPitch.toFixed(2) + '×</b></div></div>';
+      html += '<button class="row-btn" data-act="gyro-inv-yaw" aria-pressed="' + settings.gyroInvertYaw + '"><span>عكس الجيروسكوب أفقيًا: ' +
+        (settings.gyroInvertYaw ? 'يعمل' : 'متوقف') +
+        '<span class="code">INVERT GYRO HORIZONTAL</span></span><small>يمين / يسار</small></button>';
+      html += '<button class="row-btn" data-act="gyro-inv-pitch" aria-pressed="' + settings.gyroInvertPitch + '"><span>عكس الجيروسكوب عموديًا: ' +
+        (settings.gyroInvertPitch ? 'يعمل' : 'متوقف') +
+        '<span class="code">INVERT GYRO VERTICAL</span></span><small>فوق / تحت</small></button>';
       html += '<div class="sens-row"><label for="fov-slider">توسيع الرؤية' +
         '<span class="code">FIELD OF VIEW</span></label>' +
         '<div class="sens-ctl"><input id="fov-slider" type="range" min="70" max="100" step="1" value="' +
         settings.fov + '"><b id="fov-val">' + settings.fov.toFixed(0) + '°</b></div></div>';
-      html += '<p class="info-line">اتجاه الجيروسكوب: <b>يمين/يسار معكوسة</b> كما طلبت، وفوق/تحت كما هي. الحركة منقّاة من رعشة اليد وتقف تمامًا إذا ثبّتّ الهاتف.</p>';
+      html += '<p class="info-line">اتجاه الجيروسكوب: أفقيًا <b>' + (settings.gyroInvertYaw ? 'معكوس' : 'عادي') + '</b>، وعموديًا <b>' + (settings.gyroInvertPitch ? 'معكوس' : 'عادي') + '</b>. الحركة منقّاة من رعشة اليد وتقف تمامًا إذا ثبّتّ الهاتف.</p>';
       html += '<p class="info-line">جودة العرض الحالية: <b>' + QUALITY[qualityStep].label + '</b>' +
         ' (تتكيف تلقائيًا لحماية سلاسة الإطارات) · ' + fpsNow.toFixed(0) + ' FPS</p>';
       html += '<button class="row-btn" data-act="restart"><span>إعادة العملية من الصفر<span class="code">RESTART</span></span><small></small></button>';
@@ -1033,6 +1050,14 @@
       save();
       if (settings.gyroOn) enableGyro(); else { gyroStop(); toast('توقف الجيروسكوب'); }
       renderPanel('pause');
+    } else if (act === 'gyro-inv-yaw') {
+      settings.gyroInvertYaw = !settings.gyroInvertYaw;
+      save(); renderPanel('pause');
+      toast('عكس الجيروسكوب أفقيًا: ' + (settings.gyroInvertYaw ? 'يعمل' : 'متوقف'));
+    } else if (act === 'gyro-inv-pitch') {
+      settings.gyroInvertPitch = !settings.gyroInvertPitch;
+      save(); renderPanel('pause');
+      toast('عكس الجيروسكوب عموديًا: ' + (settings.gyroInvertPitch ? 'يعمل' : 'متوقف'));
     } else if (act === 'gyro-cal') {
       gyro.rebase = true;
       toast('تمت معايرة الجيروسكوب — هذا اتجاهك الحالي');
@@ -1480,11 +1505,12 @@
       ? e.timeStamp : performance.now();
     var apply = started && !openPanelName && !inspect.on;
     var d = gyroFilter.push(e.alpha, e.beta, e.gamma, nowMs,
-      settings.gyroSensYaw, settings.gyroSensPitch, apply);
+      settings.gyroSensYaw, settings.gyroSensPitch, apply,
+      settings.gyroInvertYaw, settings.gyroInvertPitch);
     if (!apply || (d.dyaw === 0 && d.dpitch === 0)) return;
     lookAnim = null;
-    look.yaw += d.dyaw;      /* v6: left/right inverted vs v5 */
-    look.pitch += d.dpitch;  /* up/down unchanged */
+    look.yaw += d.dyaw;      /* v8: sign per عكس أفقيًا toggle (default flipped vs v7) */
+    look.pitch += d.dpitch;  /* v8: sign per عكس عموديًا toggle (default v7) */
     look.pitch = Math.max(-1.40, Math.min(1.22, look.pitch));
   }
   function gyroStart() {
@@ -1888,6 +1914,7 @@
         gyroVelYaw: gyroFilter.velYawDegS, gyroVelPitch: gyroFilter.velPitchDegS,
         gyroOn: settings.gyroOn, gyroActive: gyro.active,
         gyroSensYaw: settings.gyroSensYaw, gyroSensPitch: settings.gyroSensPitch,
+        gyroInvertYaw: settings.gyroInvertYaw, gyroInvertPitch: settings.gyroInvertPitch,
         manual: { x: sim.manual.x, z: sim.manual.z, active: sim.manual.active },
         layout: settings.layout, layoutEditing: layoutEdit.on,
         bob: gait.bob, duty: gait.duty, stride: gait.stride,
