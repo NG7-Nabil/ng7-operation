@@ -17,8 +17,17 @@
     aimSens: Math.max(0.4, Math.min(2.5,
       (saved && saved.settings && +saved.settings.aimSens) || 1)),
     gyroOn: !!(saved && saved.settings && saved.settings.gyroOn),
-    gyroSens: Math.max(0.4, Math.min(2.5,
-      (saved && saved.settings && +saved.settings.gyroSens) || 1)),
+    /* v7: separate horizontal/vertical gyro sensitivity; old single
+       gyroSens migrates to both so his tuning is never lost */
+    gyroSensYaw: Math.max(0.4, Math.min(2.5,
+      (saved && saved.settings &&
+        (+saved.settings.gyroSensYaw || +saved.settings.gyroSens)) || 1)),
+    gyroSensPitch: Math.max(0.4, Math.min(2.5,
+      (saved && saved.settings &&
+        (+saved.settings.gyroSensPitch || +saved.settings.gyroSens)) || 1)),
+    /* v7: «توسيع الرؤية» FOV setting, default 84 (v5 width) */
+    fov: Math.max(70, Math.min(100,
+      (saved && saved.settings && +saved.settings.fov) || 84)),
     layout: (saved && saved.settings && saved.settings.layout) || null };
   var started = false;
   /* Phase 1 Commander Foundation: real physics + foot-plant gait */
@@ -54,7 +63,7 @@
 
   var scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0x2a3448, 42, 175);
-  var camera = new THREE.PerspectiveCamera(84, 9 / 16, 0.05, 400); /* v5: FOV 77->84 vertical (Nabil: «وسع منظور الشخص شوي») */
+  var camera = new THREE.PerspectiveCamera(settings.fov, 9 / 16, 0.05, 400); /* v7 FOV setting 70-100, default 84 */
 
   function resize() {
     var w = window.innerWidth, h = window.innerHeight;
@@ -850,10 +859,18 @@
       html += '<button class="row-btn" data-act="gyro-cal" ' + (settings.gyroOn ? '' : 'disabled') +
         '><span>معايرة الجيروسكوب<span class="code">CALIBRATE</span></span><small>' +
         (settings.gyroOn ? 'تصفير الاتجاه الحالي' : 'شغّله أولًا') + '</small></button>';
-      html += '<div class="sens-row"><label for="gyro-sens-slider">حساسية الجيروسكوب' +
-        '<span class="code">GYRO SENSITIVITY</span></label>' +
-        '<div class="sens-ctl"><input id="gyro-sens-slider" type="range" min="0.4" max="2.5" step="0.05" value="' +
-        settings.gyroSens + '"><b id="gyro-sens-val">' + settings.gyroSens.toFixed(2) + '×</b></div></div>';
+      html += '<div class="sens-row"><label for="gyro-sens-yaw-slider">حساسية الجيروسكوب أفقيًا' +
+        '<span class="code">GYRO HORIZONTAL</span></label>' +
+        '<div class="sens-ctl"><input id="gyro-sens-yaw-slider" type="range" min="0.4" max="2.5" step="0.05" value="' +
+        settings.gyroSensYaw + '"><b id="gyro-sens-yaw-val">' + settings.gyroSensYaw.toFixed(2) + '×</b></div></div>';
+      html += '<div class="sens-row"><label for="gyro-sens-pitch-slider">حساسية الجيروسكوب عموديًا' +
+        '<span class="code">GYRO VERTICAL</span></label>' +
+        '<div class="sens-ctl"><input id="gyro-sens-pitch-slider" type="range" min="0.4" max="2.5" step="0.05" value="' +
+        settings.gyroSensPitch + '"><b id="gyro-sens-pitch-val">' + settings.gyroSensPitch.toFixed(2) + '×</b></div></div>';
+      html += '<div class="sens-row"><label for="fov-slider">توسيع الرؤية' +
+        '<span class="code">FIELD OF VIEW</span></label>' +
+        '<div class="sens-ctl"><input id="fov-slider" type="range" min="70" max="100" step="1" value="' +
+        settings.fov + '"><b id="fov-val">' + settings.fov.toFixed(0) + '°</b></div></div>';
       html += '<p class="info-line">اتجاه الجيروسكوب: <b>يمين/يسار معكوسة</b> كما طلبت، وفوق/تحت كما هي. الحركة منقّاة من رعشة اليد وتقف تمامًا إذا ثبّتّ الهاتف.</p>';
       html += '<p class="info-line">جودة العرض الحالية: <b>' + QUALITY[qualityStep].label + '</b>' +
         ' (تتكيف تلقائيًا لحماية سلاسة الإطارات) · ' + fpsNow.toFixed(0) + ' FPS</p>';
@@ -885,10 +902,60 @@
     $('#sheet-scrim').hidden = true;
     document.querySelectorAll('#command-bar button, #btn-settings').forEach(function (b) { b.classList.remove('active'); });
   }
+  /* v7 MULTITOUCH root cause (Nabil: «ليش ما اقدر اضغط جلوس و انا
+     امشي في نفس الوقت»): compatibility click/mouse events fire ONLY
+     for the primary pointer — a second thumb tapping جلوس while the
+     first holds the joystick never produced a click. Buttons now act
+     on pointerdown (any pointerId, instant), click kept for
+     keyboard/mouse with a guard against double-firing. */
+  /* Canceling pointerdown does NOT stop the compat click in Chrome,
+     and it can arrive late on a busy main thread — so guard by
+     pointerId: the click belonging to an already-handled pointer is
+     swallowed whenever it lands; keyboard clicks (pointerId -1)
+     always pass. */
+  var pointerTapIds = new Map();
+  /* The compat click is hit-tested when dispatched, so it can land
+     on whatever opened under the finger (tutorial «فهمت» button,
+     canvas after the confirm chip hides). Swallow it at document
+     capture by pointerId, wherever it lands. */
+  var handledPointerClicks = new Set();
+  function markPointerHandled(id) {
+    handledPointerClicks.add(id);
+    setTimeout(function () { handledPointerClicks.delete(id); }, 3000);
+  }
+  document.addEventListener('click', function (ev) {
+    if (handledPointerClicks.has(ev.pointerId)) {
+      handledPointerClicks.delete(ev.pointerId);
+      ev.preventDefault(); ev.stopPropagation();
+    }
+  }, true);
+  function bindTap(el, fn) {
+    if (!el) return;
+    el.addEventListener('pointerdown', function (ev) {
+      if (typeof layoutEdit !== 'undefined' && layoutEdit && layoutEdit.on) return;
+      ev.preventDefault();
+      if (!pointerTapIds.has(el)) pointerTapIds.set(el, new Set());
+      pointerTapIds.get(el).add(ev.pointerId);
+      markPointerHandled(ev.pointerId);
+      fn(ev);
+    });
+    el.addEventListener('pointerup', function (ev) {
+      /* canceling pointerup kills the compat click, which would
+         otherwise land on whatever appeared under the finger
+         (tutorial card, canvas after confirm chip hides) */
+      var ids = pointerTapIds.get(el);
+      if (ids && ids.has(ev.pointerId)) ev.preventDefault();
+    });
+    el.addEventListener('click', function (ev) {
+      var ids = pointerTapIds.get(el);
+      if (ids && ids.has(ev.pointerId)) { ids.delete(ev.pointerId); return; }
+      fn(ev);
+    });
+  }
   document.querySelectorAll('#command-bar button, #btn-settings').forEach(function (b) {
-    b.addEventListener('click', function () { if (!layoutEdit.on) openPanel(b.dataset.panel); });
+    bindTap(b, function () { openPanel(b.dataset.panel); });
   });
-  $('#sheet-close').addEventListener('click', closePanel);
+  bindTap($('#sheet-close'), closePanel);
   $('#sheet-scrim').addEventListener('pointerdown', function () { closePanel(); });
 
   $('#sheet-body').addEventListener('input', function (ev) {
@@ -897,21 +964,57 @@
       var val = $('#sens-val');
       if (val) val.textContent = settings.aimSens.toFixed(2) + '×';
       save(); /* live-applies to drag look immediately */
-    } else if (ev.target.id === 'gyro-sens-slider') {
-      settings.gyroSens = Math.max(0.4, Math.min(2.5, +ev.target.value || 1));
-      var gval = $('#gyro-sens-val');
-      if (gval) gval.textContent = settings.gyroSens.toFixed(2) + '×';
+    } else if (ev.target.id === 'gyro-sens-yaw-slider') {
+      settings.gyroSensYaw = Math.max(0.4, Math.min(2.5, +ev.target.value || 1));
+      var gyval = $('#gyro-sens-yaw-val');
+      if (gyval) gyval.textContent = settings.gyroSensYaw.toFixed(2) + '×';
+      save();
+    } else if (ev.target.id === 'gyro-sens-pitch-slider') {
+      settings.gyroSensPitch = Math.max(0.4, Math.min(2.5, +ev.target.value || 1));
+      var gpval = $('#gyro-sens-pitch-val');
+      if (gpval) gpval.textContent = settings.gyroSensPitch.toFixed(2) + '×';
+      save();
+    } else if (ev.target.id === 'fov-slider') {
+      settings.fov = Math.max(70, Math.min(100, +ev.target.value || 84));
+      camera.fov = settings.fov;
+      camera.updateProjectionMatrix(); /* live, crosshair stays centre */
+      var fval = $('#fov-val');
+      if (fval) fval.textContent = settings.fov.toFixed(0) + '°';
       save();
     }
   });
+  var sheetPointerTapIds = new Set(), sheetTapStart = null;
+  $('#sheet-body').addEventListener('pointerdown', function (ev) {
+    var btn = ev.target.closest('[data-act],[data-nav]');
+    sheetTapStart = btn ? { id: ev.pointerId, x: ev.clientX, y: ev.clientY,
+      t: performance.now(), btn: btn } : null;
+  });
+  $('#sheet-body').addEventListener('pointercancel', function () { sheetTapStart = null; });
+  $('#sheet-body').addEventListener('pointerup', function (ev) {
+    var st0 = sheetTapStart; sheetTapStart = null;
+    if (!st0 || ev.pointerId !== st0.id) return;
+    if (Math.hypot(ev.clientX - st0.x, ev.clientY - st0.y) > 14) return; /* was a scroll */
+    if (performance.now() - st0.t > 700) return;
+    sheetPointerTapIds.add(ev.pointerId);
+    markPointerHandled(ev.pointerId);
+    ev.preventDefault(); /* no compat click on the overlay that opens */
+    sheetActivate(st0.btn);
+  });
   $('#sheet-body').addEventListener('click', function (ev) {
-    var navBtn = ev.target.closest('[data-nav]');
+    if (sheetPointerTapIds.has(ev.pointerId)) {
+      sheetPointerTapIds.delete(ev.pointerId); return; /* already handled */
+    }
+    var btn0 = ev.target.closest('[data-act],[data-nav]');
+    if (btn0) sheetActivate(btn0);
+  });
+  function sheetActivate(target) {
+    var navBtn = target.closest('[data-nav]');
     if (navBtn) {
       var np = L.NAV_POINTS.filter(function (n) { return n.id === navBtn.dataset.nav; })[0];
       if (np) { issueMove(np.x, np.z, np.name); closePanel(); }
       return;
     }
-    var btn = ev.target.closest('[data-act]');
+    var btn = target.closest('[data-act]');
     if (!btn || btn.disabled) return;
     var act = btn.dataset.act;
     click();
@@ -945,7 +1048,7 @@
       sim.restart(); comms = []; syncCrouchButton(); refreshPathLine(); closePanel();
       toast('مُسح التقدم المحفوظ وبدأنا من الصفر');
     }
-  });
+  }
 
   function syncCrouchButton() {
     var b = $('#btn-crouch');
@@ -957,10 +1060,10 @@
     syncCrouchButton();
     drainEvents(); refreshHint(); save();
   }
-  $('#btn-crouch').addEventListener('click', function () {
-    if (!started || layoutEdit.on) return;
+  bindTap($('#btn-crouch'), function () {
+    if (!started) return;
     click();
-    toggleCrouchUI();
+    toggleCrouchUI(); /* works while joystick held / look-dragging */
   });
   function issueMove(x, z, name) {
     var plan = sim.orderMove(x, z, name);
@@ -986,14 +1089,14 @@
     $('#confirm-chip').hidden = true;
     refreshHint();
   }
-  $('#btn-confirm-go').addEventListener('click', function () {
+  bindTap($('#btn-confirm-go'), function () {
     if (!pendingDest) return;
     var d = pendingDest;
     clearPendingDest();
     click();
     issueMove(d.x, d.z, 'نقطة محددة');
   });
-  $('#btn-confirm-cancel').addEventListener('click', function () {
+  bindTap($('#btn-confirm-cancel'), function () {
     clearPendingDest();
     click();
   });
@@ -1369,12 +1472,15 @@
   var gyro = { active: false, rebase: true };
   var gyroFilter = L.createGyroFilter();
   function gyroHandler(e) {
-    if (e.alpha == null || e.beta == null) return;
+    /* v7: beta+gamma are the real axes upright; alpha (compass) may
+       be null/stuck and must not block yaw — logic handles null. */
+    if (e.beta == null || e.gamma == null) return;
     if (gyro.rebase) { gyroFilter.rebase(); gyro.rebase = false; }
     var nowMs = (typeof e.timeStamp === 'number' && e.timeStamp > 0)
       ? e.timeStamp : performance.now();
     var apply = started && !openPanelName && !inspect.on;
-    var d = gyroFilter.push(e.alpha, e.beta, nowMs, settings.gyroSens, apply);
+    var d = gyroFilter.push(e.alpha, e.beta, e.gamma, nowMs,
+      settings.gyroSensYaw, settings.gyroSensPitch, apply);
     if (!apply || (d.dyaw === 0 && d.dpitch === 0)) return;
     lookAnim = null;
     look.yaw += d.dyaw;      /* v6: left/right inverted vs v5 */
@@ -1780,7 +1886,8 @@
         crouched: sim.crouched, crouchK: sim.crouchK, eyeHeight: sim.eyeHeight(),
         capsuleTop: physics.capsuleTop(), baseSpeed: sim.baseSpeed(),
         gyroVelYaw: gyroFilter.velYawDegS, gyroVelPitch: gyroFilter.velPitchDegS,
-        gyroOn: settings.gyroOn, gyroActive: gyro.active, gyroSens: settings.gyroSens,
+        gyroOn: settings.gyroOn, gyroActive: gyro.active,
+        gyroSensYaw: settings.gyroSensYaw, gyroSensPitch: settings.gyroSensPitch,
         manual: { x: sim.manual.x, z: sim.manual.z, active: sim.manual.active },
         layout: settings.layout, layoutEditing: layoutEdit.on,
         bob: gait.bob, duty: gait.duty, stride: gait.stride,

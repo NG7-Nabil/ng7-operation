@@ -712,56 +712,103 @@
     } catch (e) { /* corrupt save -> fresh start, never crash */ }
   }
 
-  /* Gyroscope aim filter (pure, Node-tested). Chain (researched):
-     calibration/rebase -> per-event delta -> deadzone (hand tremor)
-     -> invert YAW ONLY (Nabil v6: «عكس جيروسكوب لليمين و اليسار مو
-     فوق و تحت» — pitch sign unchanged from v5) -> sensitivity ->
-     frame-rate-independent low-pass on angular velocity (tau 38 ms,
-     responsive, not mush) -> snap-to-zero tail (no creep/drift when
-     holding still). push() returns look deltas in radians. */
+  /* Gyroscope aim (pure, Node-tested).
+     v7 ROOT-CAUSE FIX (Nabil: «الجيرو ما يتحرك لما الف محور هاتفي
+     يمين و يسار، فوق و تحت يتشغل عادي»): v4-v6 read alpha/beta
+     Euler deltas only. Held upright in portrait, turning the phone
+     left/right is rotation about the device long axis (gamma), and
+     alpha (compass spin about the screen normal) may barely move or
+     be null — so yaw was dead while beta pitch worked.
+     Correct conversion: q = qz(alpha)*qx(beta)*qy(gamma) (intrinsic
+     Z-X'-Y'' per spec), view direction f = q*(0,0,-1) (into the
+     screen), heading = atan2(f.x, f.y), elevation = asin(f.z).
+     Deltas of heading/elevation are the true yaw/pitch of the phone
+     however the Euler angles couple. Screen-orientation rotation is
+     about device z, which leaves f unchanged, so heading/elevation
+     need no portrait/landscape compensation. alpha may be null
+     (no compass) — treated as 0, gamma still yields yaw.
+     Sign continuity: dyaw = +dHeading equals v6's -dAlpha exactly
+     (alpha up -> heading down), so his inverted left/right stays;
+     dpitch = +dElevation equals v6's +dBeta (up/down unchanged).
+     Chain: rebase -> delta -> deadzone -> sensitivity (separate
+     horizontal/vertical, v7) -> low-pass tau 38ms -> snap tail. */
   var GYRO_TAU = 0.038;        // low-pass time constant, seconds
   var GYRO_DEAD_DEG_S = 0.8;   // velocity deadzone, deg/s
-  function createGyroFilter() {
-    var last = null, lastT = 0, velA = 0, velB = 0, needRebase = true;
+  function quatAxis(ax, ay, az, deg) {
+    var r = deg * Math.PI / 360, s = Math.sin(r);
+    return { w: Math.cos(r), x: ax * s, y: ay * s, z: az * s };
+  }
+  function quatMul(a, b) {
     return {
-      rebase: function () { needRebase = true; velA = 0; velB = 0; },
-      get velYawDegS() { return velA; },
-      get velPitchDegS() { return velB; },
+      w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+      x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+      y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+      z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+    };
+  }
+  function quatFromDeviceEuler(alpha, beta, gamma) {
+    return quatMul(quatMul(quatAxis(0, 0, 1, alpha || 0),
+      quatAxis(1, 0, 0, beta || 0)), quatAxis(0, 1, 0, gamma || 0));
+  }
+  function deviceViewAngles(alpha, beta, gamma) {
+    var q = quatFromDeviceEuler(alpha, beta, gamma);
+    /* f = q * (0,0,-1) * q^-1, expanded (third column of R, negated) */
+    var fx = -2 * (q.x * q.z + q.w * q.y);
+    var fy = -2 * (q.y * q.z - q.w * q.x);
+    var fz = -(1 - 2 * (q.x * q.x + q.y * q.y));
+    var horiz = Math.hypot(fx, fy);
+    return {
+      headingDeg: horiz < 0.02 ? null
+        : Math.atan2(fx, fy) * 180 / Math.PI,
+      elevationDeg: Math.asin(clamp(fz, -1, 1)) * 180 / Math.PI
+    };
+  }
+  function createGyroFilter() {
+    var last = null, lastT = 0, velH = 0, velE = 0, needRebase = true;
+    return {
+      rebase: function () { needRebase = true; velH = 0; velE = 0; },
+      get velYawDegS() { return velH; },
+      get velPitchDegS() { return velE; },
       /* apply=false: track baseline only (panel open / inspecting),
          velocity decays to zero so resuming never jumps. */
-      push: function (alpha, beta, nowMs, sens, apply) {
-        if (alpha == null || beta == null || !isFinite(alpha) || !isFinite(beta))
+      push: function (alpha, beta, gamma, nowMs, sensYaw, sensPitch, apply) {
+        if (beta == null || gamma == null ||
+            !isFinite(beta) || !isFinite(gamma) ||
+            (alpha != null && !isFinite(alpha)))
           return { dyaw: 0, dpitch: 0 };
+        var ang = deviceViewAngles(alpha || 0, beta, gamma);
         if (needRebase || !last) {
-          last = { alpha: alpha, beta: beta }; lastT = nowMs;
-          needRebase = false; velA = 0; velB = 0;
+          last = ang; lastT = nowMs;
+          needRebase = false; velH = 0; velE = 0;
           return { dyaw: 0, dpitch: 0 };
         }
         var dt = (nowMs - lastT) / 1000;
-        var dA = alpha - last.alpha;
-        while (dA > 180) dA -= 360;
-        while (dA < -180) dA += 360;
-        var dB = clamp(beta - last.beta, -30, 30);
-        last = { alpha: alpha, beta: beta }; lastT = nowMs;
-        if (dt > 0.30) { velA = 0; velB = 0; return { dyaw: 0, dpitch: 0 }; } // stall: re-baseline
+        var dH = 0;
+        if (ang.headingDeg != null && last.headingDeg != null) {
+          dH = ang.headingDeg - last.headingDeg;
+          while (dH > 180) dH -= 360;
+          while (dH < -180) dH += 360;
+          dH = clamp(dH, -30, 30);
+        }
+        var dE = clamp(ang.elevationDeg - last.elevationDeg, -30, 30);
+        last = ang; lastT = nowMs;
+        if (dt > 0.30) { velH = 0; velE = 0; return { dyaw: 0, dpitch: 0 }; }
         dt = clamp(dt, 0.004, 0.10);
-        if (apply === false) { velA = 0; velB = 0; return { dyaw: 0, dpitch: 0 }; }
-        var rawA = dA / dt, rawB = dB / dt;
-        if (Math.abs(rawA) < GYRO_DEAD_DEG_S) rawA = 0;
-        if (Math.abs(rawB) < GYRO_DEAD_DEG_S) rawB = 0;
+        if (apply === false) { velH = 0; velE = 0; return { dyaw: 0, dpitch: 0 }; }
+        var rawH = dH / dt, rawE = dE / dt;
+        if (Math.abs(rawH) < GYRO_DEAD_DEG_S) rawH = 0;
+        if (Math.abs(rawE) < GYRO_DEAD_DEG_S) rawE = 0;
         var k = 1 - Math.exp(-dt / GYRO_TAU);
-        velA += (rawA - velA) * k;
-        velB += (rawB - velB) * k;
-        /* snap tail: phone still (raw inside deadzone) -> velocity
-           zeroed and NOT applied. Measured creep without this was
-           0.059 rad after a fast turn; with it, exactly zero, and
-           stopping feels crisp instead of mushy. */
-        if (rawA === 0) velA = 0;
-        if (rawB === 0) velB = 0;
-        var rad = Math.PI / 180 * (sens || 1);
+        velH += (rawH - velH) * k;
+        velE += (rawE - velE) * k;
+        /* snap tail: phone still -> velocity zeroed, NOT applied
+           (exactly zero creep, crisp stop — v6 measured). */
+        if (rawH === 0) velH = 0;
+        if (rawE === 0) velE = 0;
+        var rad = Math.PI / 180;
         return {
-          dyaw: -velA * dt * rad,   /* v6: left/right inverted vs v5 */
-          dpitch: velB * dt * rad   /* up/down unchanged from v5 */
+          dyaw: velH * dt * rad * (sensYaw || 1),
+          dpitch: velE * dt * rad * (sensPitch || 1)
         };
       }
     };
@@ -772,6 +819,7 @@
     OBJECTIVES: OBJECTIVES, START: START, GAITS: GAITS,
     CROUCH_SPEED: CROUCH_SPEED, EYE_STAND: EYE_STAND, EYE_CROUCH: EYE_CROUCH,
     createGyroFilter: createGyroFilter, GYRO_TAU: GYRO_TAU,
+    quatFromDeviceEuler: quatFromDeviceEuler, deviceViewAngles: deviceViewAngles,
     COMMANDER_RADIUS: COMMANDER_RADIUS,
     createSim: createSim, planRoute: planRoute, findPath: findPath,
     pathLength: pathLength, segmentClear: segmentClear,
