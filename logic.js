@@ -103,6 +103,81 @@
     /* crouched: analog up to walk zone, then hard crouch cap 1.3 */
     return crouched ? Math.min(sp, GAITS.walk) * (CROUCH_SPEED / GAITS.walk) : sp;
   }
+
+  /* ---- v11 PC mode (pure, Node-tested) -------------------------------
+     Same site, two cleanly separated modes. PC = mouse+keyboard like
+     real PC FPS; phone mode is byte-for-byte the v10 behaviour.
+     Movement keys use PHYSICAL position codes (e.code): on Nabil's
+     French AZERTY the WASD cluster positions are labelled ZQSD, and
+     they must work by position, not by letter. Letter commands
+     (M/T/G/F/H/O/P/C) use the typed letter (e.key) because e.g. the
+     M letter sits at a different physical position on AZERTY
+     (Semicolon code) — pressing the key labelled M must open the map
+     on both layouts. */
+  function detectInputMode(o) {
+    o = o || {};
+    if (o.query === 'pc' || o.query === 'phone') return o.query;
+    if (o.saved === 'pc' || o.saved === 'phone') return o.saved;
+    /* PC only with a fine pointer + hover and NO coarse touch;
+       any touch-first device stays phone (modes never mix) */
+    return (o.fine && o.hover && !o.coarse) ? 'pc' : 'phone';
+  }
+  var PC_MOVE_CODES = { KeyW: 'forward', ArrowUp: 'forward',
+    KeyS: 'back', ArrowDown: 'back',
+    KeyA: 'left', ArrowLeft: 'left',
+    KeyD: 'right', ArrowRight: 'right' };
+  var PC_LETTER_ACTIONS = { m: 'map', t: 'team', g: 'command',
+    f: 'move', o: 'objectives', b: 'comms', p: 'pause', h: 'help',
+    c: 'crouch' };
+  function pcKeyAction(code, key) {
+    if (PC_MOVE_CODES[code]) return PC_MOVE_CODES[code];
+    if (code === 'ShiftLeft' || code === 'ShiftRight') return 'run';
+    if (code === 'AltLeft' || code === 'AltRight') return 'slow';
+    if (code === 'CapsLock') return 'slow-toggle';
+    if (code === 'Tab') return 'objectives';
+    if (code === 'Escape') return 'escape';
+    if (code === 'Enter' || code === 'NumpadEnter') return 'confirm';
+    if (code === 'Backspace') return 'cancel';
+    var letter = (typeof key === 'string' && key.length === 1)
+      ? key.toLowerCase() : null;
+    if (letter && PC_LETTER_ACTIONS[letter]) return PC_LETTER_ACTIONS[letter];
+    /* no key char (synthetic/IME): fall back to QWERTY code letters,
+       except KeyM whose AZERTY label is not M — never guess that one */
+    if (!letter && code && code.indexOf('Key') === 0 && code !== 'KeyM') {
+      var l2 = code.slice(3).toLowerCase();
+      if (PC_LETTER_ACTIONS[l2]) return PC_LETTER_ACTIONS[l2];
+    }
+    return null;
+  }
+  /* Keyboard vector -> same facing-relative manual vector the joystick
+     feeds setManual(), so speeds/gait/collision are identical systems.
+     Walk magnitude 0.68 = full walk 2.2 on the joystick curve; run
+     (Shift, forward component only) = 1.0 -> 4.4; slow (Alt/Caps) =
+     0.30 -> ~0.9 tactical; crouch caps in the curve at 1.3. Diagonal
+     normalized (no diagonal speed bonus). Shift strafe/back stays
+     walk magnitude: no sideways/backwards sprint. */
+  var PC_MAG = { slow: 0.30, walk: 0.68, run: 1.0 };
+  function pcMoveVector(keys, opts) {
+    opts = opts || {};
+    var f = (keys.forward ? 1 : 0) - (keys.back ? 1 : 0);
+    var r = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+    if (!f && !r) return { x: 0, z: 0, mag: 0, zone: 'idle' };
+    var mag = PC_MAG.walk, zone = 'walk';
+    if (opts.slow) { mag = PC_MAG.slow; zone = 'slow'; }
+    else if (opts.run && f > 0) { mag = PC_MAG.run; zone = 'run'; }
+    if (opts.crouched && zone === 'run') { mag = PC_MAG.walk; zone = 'walk'; }
+    var len = Math.hypot(r, f);
+    return { x: r / len * mag, z: f / len * mag, mag: mag, zone: zone };
+  }
+  /* Pointer-lock mouse look: raw movementX/Y, ~0.126 deg/px at 1x.
+     Mouse right = look right (yaw decreases in our convention, same
+     sign as drag-look), mouse up (dy<0) = look up. Invert Y flips
+     pitch only. */
+  function mouseLookDelta(dx, dy, sens, invertY) {
+    var k = 0.0022 * (isFinite(sens) && sens > 0 ? sens : 1);
+    return { dyaw: -(dx || 0) * k,
+             dpitch: (invertY ? 1 : -1) * (dy || 0) * k };
+  }
   var EYE_STAND = 1.65, EYE_CROUCH = 1.12;
 
   /* Training terrain (Phase 1 physics tests in-world): a ramp +
@@ -467,15 +542,18 @@
     sim.eyeHeight = function () {
       return EYE_STAND + (EYE_CROUCH - EYE_STAND) * sim.crouchK;
     };
-    sim.toggleCrouch = function () {
-      sim.crouched = !sim.crouched;
+    sim.setCrouch = function (on) {
+      on = !!on;
+      if (sim.crouched === on) return sim.crouched;
+      sim.crouched = on;
       if (sim.crouched) { sim.manual.running = false; }
       if (sim.crouched && sim.gait === 'jog') sim.gait = 'walk';
       emit('crouch', sim.crouched
-        ? 'جالس — امشِ بالعصا أو اختر وجهة، والهرولة متوقفة أثناء الجلوس'
+        ? 'جالس — امشِ أو اختر وجهة، والهرولة متوقفة أثناء الجلوس'
         : 'وقوف — رجعنا للوضع الطبيعي');
       return sim.crouched;
     };
+    sim.toggleCrouch = function () { return sim.setCrouch(!sim.crouched); };
     sim.orderMove = function (x, z, name) {
       var plan = planRoute(sim.pos.x, sim.pos.z, x, z, sim.baseSpeed());
       if (!plan.ok) {
@@ -509,7 +587,7 @@
        Vector facing-relative: x = strafe right, z = forward,
        magnitude = push depth -> joystickSpeed() curve. Touching it
        cancels auto-move. */
-    sim.setManual = function (x, z) {
+    sim.setManual = function (x, z, source) {
       /* v10 audit: non-finite input must not poison smoothed manual.x/z */
       if (!isFinite(x)) x = 0;
       if (!isFinite(z)) z = 0;
@@ -528,8 +606,11 @@
       if (sim.manual.active && !wasActive) {
         if (sim.mode === 'moving' || sim.mode === 'halted') {
           sim.path = null; sim.pathIndex = 0; sim.destination = null;
-          emit('manual', 'تحكم يدوي بالعصا — أُلغي أمر التحرك التلقائي');
-        } else emit('manual', 'تحكم يدوي بالعصا');
+          emit('manual', source === 'pc'
+            ? 'تحكم يدوي بلوحة المفاتيح — أُلغي أمر التحرك التلقائي'
+            : 'تحكم يدوي بالعصا — أُلغي أمر التحرك التلقائي');
+        } else emit('manual', source === 'pc'
+          ? 'تحكم يدوي بلوحة المفاتيح' : 'تحكم يدوي بالعصا');
         sim.mode = 'manual';
       } else if (!sim.manual.active && sim.mode === 'manual') {
         sim.mode = 'idle';
@@ -882,6 +963,8 @@
     OBJECTIVES: OBJECTIVES, START: START, GAITS: GAITS,
     CROUCH_SPEED: CROUCH_SPEED, EYE_STAND: EYE_STAND, EYE_CROUCH: EYE_CROUCH,
     joystickSpeed: joystickSpeed, JOY_RUN_ON: JOY_RUN_ON, JOY_RUN_OFF: JOY_RUN_OFF,
+    detectInputMode: detectInputMode, pcKeyAction: pcKeyAction,
+    pcMoveVector: pcMoveVector, mouseLookDelta: mouseLookDelta, PC_MAG: PC_MAG,
     createGyroFilter: createGyroFilter, GYRO_TAU: GYRO_TAU,
     quatFromDeviceEuler: quatFromDeviceEuler, deviceViewAngles: deviceViewAngles,
     COMMANDER_RADIUS: COMMANDER_RADIUS,

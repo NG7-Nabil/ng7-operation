@@ -264,3 +264,68 @@ button.ghost{width:100%;appearance:none;border:1px solid var(--line);background:
   #hint{bottom:10px;left:160px;right:180px}
   #joystick{bottom:10px}
 }
+
+/* ===== v11 PC MODE (mouse+keyboard, landscape) =====
+   Phone mode is untouched: every rule below is scoped to
+   body.pc-mode, and PC-only elements are display:none otherwise.
+   Modes never mix (Nabil: «ما تكون نفس الهاتف عشان ما تخلط بينهم»). */
+.key-badge,#pc-lock-prompt,#pc-keybar{display:none}
+body.pc-mode #joystick,body.pc-mode #btn-crouch,body.pc-mode #layout-editor{display:none!important}
+body.pc-mode{cursor:default}
+body.pc-mode #gl{cursor:crosshair}
+/* centred compass/objective/chips, landscape-friendly */
+body.pc-mode #hud{display:flex;flex-direction:column;align-items:center}
+body.pc-mode #compass{width:min(620px,68vw);margin:0;height:36px}
+body.pc-mode #objective-line{margin-left:0;width:min(620px,68vw)}
+body.pc-mode #hud-chips{justify-content:center}
+/* smaller command buttons with key labels, right edge */
+body.pc-mode #command-bar{grid-template-columns:60px;gap:5px;right:12px}
+body.pc-mode #command-bar button{min-height:52px;border-radius:12px;position:relative;padding:5px 1px 4px}
+body.pc-mode #command-bar button svg{width:18px;height:18px}
+body.pc-mode #command-bar button span{font-size:12.5px}
+body.pc-mode .key-badge{display:block;position:absolute;top:3px;inset-inline-start:4px;
+  font:700 10px/1.5 system-ui,sans-serif;color:#cdeebd;background:rgba(20,38,58,.9);
+  border:1px solid rgba(159,208,138,.55);border-bottom-width:2px;border-radius:5px;
+  padding:0 5px;direction:ltr}
+body.pc-mode #btn-settings{width:42px;height:42px}
+/* hint above key bar, centred */
+body.pc-mode #hint{left:50%;right:auto;transform:translateX(-50%);
+  bottom:56px;width:max-content;max-width:min(760px,92vw)}
+body.pc-mode #toast{bottom:118px}
+body.pc-mode #confirm-chip{left:50%;bottom:104px}
+/* panel sheet: right-anchored card, command bar stays visible */
+body.pc-mode #sheet{left:auto;right:84px;width:min(560px,calc(100vw - 110px));
+  bottom:56px;max-height:calc(100dvh - 130px)}
+body.pc-mode #sheet-scrim{right:0}
+body.pc-mode .brief-card{width:min(560px,100%)}
+body.pc-mode .row-btn{min-height:52px;font-size:16px}
+body.pc-mode .sens-ctl input[type=range]{height:36px}
+/* pointer-lock prompt */
+body.pc-mode #pc-lock-prompt:not([hidden]){display:block;position:fixed;left:50%;top:62%;
+  transform:translate(-50%,-50%);z-index:10;text-align:center;cursor:pointer;
+  background:rgba(8,18,30,.88);border:1.5px solid rgba(159,208,138,.65);
+  border-radius:18px;padding:18px 34px;box-shadow:0 14px 44px rgba(0,0,0,.55)}
+.pc-lock-title{font-size:22px;font-weight:900;color:#eaffdf}
+.pc-lock-sub{margin-top:6px;font-size:13.5px;color:var(--muted)}
+.pc-lock-sub #pc-move-keys{direction:ltr;display:inline-block;font-weight:800;color:var(--text)}
+/* bottom key-hint bar with keycaps */
+body.pc-mode #pc-keybar:not([hidden]){display:flex;position:fixed;left:50%;bottom:12px;
+  transform:translateX(-50%);z-index:8;gap:16px;align-items:center;white-space:nowrap;
+  background:rgba(8,18,30,.82);border:1px solid var(--line);border-radius:13px;
+  padding:8px 16px;font-size:12.5px;color:var(--muted);pointer-events:none;
+  max-width:96vw;overflow:hidden}
+#pc-keybar kbd{display:inline-block;font:700 11px/1.6 system-ui,sans-serif;color:var(--text);
+  background:rgba(34,54,78,.95);border:1px solid rgba(160,200,240,.5);
+  border-bottom-width:2.5px;border-radius:6px;padding:1px 7px;margin:0 2px}
+#pc-keybar span{display:inline-flex;align-items:center;gap:3px;direction:rtl}
+/* PC help key grid inside tutorial card */
+.pc-help-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 18px;margin:16px 0 20px}
+.pc-help-grid div{display:flex;align-items:center;gap:9px;font-size:14.5px}
+.pc-help-grid kbd{flex:none;min-width:64px;text-align:center;
+  font:700 12px/1.7 system-ui,sans-serif;color:#cdeebd;direction:ltr;
+  background:rgba(20,38,58,.9);border:1px solid rgba(159,208,138,.55);
+  border-bottom-width:2.5px;border-radius:7px;padding:2px 8px}
+@media (max-width:900px){
+  body.pc-mode #pc-keybar{gap:9px;font-size:11.5px;padding:7px 10px}
+  body.pc-mode #compass,body.pc-mode #objective-line{width:min(520px,62vw)}
+}

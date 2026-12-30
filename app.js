@@ -39,7 +39,35 @@
     /* v7: «توسيع الرؤية» FOV setting, default 84 (v5 width) */
     fov: Math.max(70, Math.min(100,
       (saved && saved.settings && +saved.settings.fov) || 84)),
-    layout: (saved && saved.settings && saved.settings.layout) || null };
+    layout: (saved && saved.settings && saved.settings.layout) || null,
+    /* v11 PC mode: manual override auto/phone/pc (persisted), mouse
+       sensitivity + invert-Y (PC only; phone rows stay hidden there) */
+    inputMode: (saved && saved.settings &&
+      ['auto', 'phone', 'pc'].indexOf(saved.settings.inputMode) >= 0)
+      ? saved.settings.inputMode : 'auto',
+    mouseSens: Math.max(0.2, Math.min(3,
+      (saved && saved.settings && +saved.settings.mouseSens) || 1)),
+    mouseInvertY: !!(saved && saved.settings && saved.settings.mouseInvertY),
+    /* PC FOV separate from phone: 84 vertical is portrait-correct but
+       fisheye-wide at 16:9; PC default 75 like PC FPS conventions */
+    pcFov: Math.max(70, Math.min(100,
+      (saved && saved.settings && +saved.settings.pcFov) || 75)) };
+  /* v11: resolve mode ONCE at load; switching in settings reloads the
+     page so phone and PC listeners/UI never coexist or mix. */
+  var queryMode = null;
+  try {
+    var qs = new URLSearchParams(location.search);
+    if (qs.get('pc') === '1') queryMode = 'pc';
+    else if (qs.get('phone') === '1') queryMode = 'phone';
+  } catch (e) {}
+  function mq(q) { try { return window.matchMedia(q).matches; } catch (e) { return false; } }
+  var inputMode = L.detectInputMode({ query: queryMode,
+    saved: settings.inputMode === 'auto' ? null : settings.inputMode,
+    fine: mq('(pointer:fine)'), hover: mq('(hover:hover)'),
+    coarse: mq('(pointer:coarse)') });
+  var pcMode = inputMode === 'pc';
+  document.body.classList.add(pcMode ? 'pc-mode' : 'phone-mode');
+  document.body.dataset.inputMode = inputMode;
   var started = false;
   /* Phase 1 Commander Foundation: real physics + foot-plant gait */
   var physics = window.NG7OP_PHYSICS.createPhysics(L, sim.pos);
@@ -74,7 +102,7 @@
 
   var scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0x2a3448, 42, 175);
-  var camera = new THREE.PerspectiveCamera(settings.fov, 9 / 16, 0.05, 400); /* v7 FOV setting 70-100, default 84 */
+  var camera = new THREE.PerspectiveCamera(pcMode ? settings.pcFov : settings.fov, 9 / 16, 0.05, 400); /* FOV 70-100; phone 84 / PC 75 defaults */
 
   function resize() {
     var w = window.innerWidth, h = window.innerHeight;
@@ -637,6 +665,7 @@
   window.NG7OP_CHARACTER.mergeStatic(scene);
 
   function setInspect(on, angle, dist, height) {
+    if (pcMode && on && typeof pcExitLock === 'function') pcExitLock();
     inspect.on = !!on;
     if (angle != null) inspect.angle = angle;
     if (dist != null) inspect.dist = dist;
@@ -857,10 +886,26 @@
       html += '<button class="row-btn" data-act="unpause"><span>استئناف العملية<span class="code">RESUME</span></span><small></small></button>';
       html += '<button class="row-btn" data-act="inspect"><span>فحص الشخصية<span class="code">INSPECT CHARACTER</span></span><small>' +
         (inspect.on ? 'يعمل — اضغط للإيقاف' : 'عرض خارجي') + '</small></button>';
-      html += '<button class="row-btn" data-act="layout"><span>تعديل مكان الأزرار<span class="code">HUD LAYOUT</span></span><small>كل الأزرار + الجلوس + الترس</small></button>';
-      html += '<button class="row-btn" data-act="tutorial"><span>طريقة اللعب<span class="code">HOW TO PLAY</span></span><small>3 خطوات</small></button>';
+      if (!pcMode) html += '<button class="row-btn" data-act="layout"><span>تعديل مكان الأزرار<span class="code">HUD LAYOUT</span></span><small>كل الأزرار + الجلوس + الترس</small></button>';
+      html += '<button class="row-btn" data-act="tutorial"><span>' +
+        (pcMode ? 'المفاتيح والتحكم' : 'طريقة اللعب') +
+        '<span class="code">HOW TO PLAY</span></span><small>' +
+        (pcMode ? 'H' : '3 خطوات') + '</small></button>';
+      html += '<button class="row-btn" data-act="input-mode"><span>وضع التحكم: ' +
+        (settings.inputMode === 'pc' ? 'بيسي' : settings.inputMode === 'phone' ? 'هاتف' : 'تلقائي') +
+        '<span class="code">INPUT MODE — AUTO / PHONE / PC</span></span><small>الحالي: ' +
+        (pcMode ? 'بيسي' : 'هاتف') + ' · يبدّل ويعيد التحميل</small></button>';
       html += '<button class="row-btn" data-act="sound"><span>الصوت: ' + (settings.sound ? 'يعمل' : 'صامت') +
         '<span class="code">SOUND</span></span><small>نقرات وخطوات فقط</small></button>';
+      if (pcMode) {
+        html += '<div class="sens-row"><label for="mouse-sens-slider">حساسية الماوس' +
+          '<span class="code">MOUSE SENSITIVITY</span></label>' +
+          '<div class="sens-ctl"><input id="mouse-sens-slider" type="range" min="0.2" max="3" step="0.05" value="' +
+          settings.mouseSens + '"><b id="mouse-sens-val">' + settings.mouseSens.toFixed(2) + '×</b></div></div>';
+        html += '<button class="row-btn" data-act="mouse-inv-y" aria-pressed="' + settings.mouseInvertY + '"><span>عكس الماوس عموديًا: ' +
+          (settings.mouseInvertY ? 'يعمل' : 'متوقف') +
+          '<span class="code">INVERT MOUSE Y</span></span><small>فوق / تحت</small></button>';
+      } else {
       html += '<div class="sens-row"><label for="sens-slider">حساسية النظر' +
         '<span class="code">AIM SENSITIVITY</span></label>' +
         '<div class="sens-ctl"><input id="sens-slider" type="range" min="0.4" max="2.5" step="0.05" value="' +
@@ -888,8 +933,10 @@
       html += '<div class="sens-row"><label for="fov-slider">توسيع الرؤية' +
         '<span class="code">FIELD OF VIEW</span></label>' +
         '<div class="sens-ctl"><input id="fov-slider" type="range" min="70" max="100" step="1" value="' +
-        settings.fov + '"><b id="fov-val">' + settings.fov.toFixed(0) + '°</b></div></div>';
+        (pcMode ? settings.pcFov : settings.fov) + '"><b id="fov-val">' +
+        (pcMode ? settings.pcFov : settings.fov).toFixed(0) + '°</b></div></div>';
       html += '<p class="info-line">اتجاه الجيروسكوب: أفقيًا <b>' + (settings.gyroInvertYaw ? 'معكوس' : 'عادي') + '</b>، وعموديًا <b>' + (settings.gyroInvertPitch ? 'معكوس' : 'عادي') + '</b>. الحركة منقّاة من رعشة اليد وتقف تمامًا إذا ثبّتّ الهاتف.</p>';
+      } /* end phone-only aim/gyro rows */
       html += '<p class="info-line">جودة العرض الحالية: <b>' + QUALITY[qualityStep].label + '</b>' +
         ' (تتكيف تلقائيًا لحماية سلاسة الإطارات) · ' + fpsNow.toFixed(0) + ' FPS</p>';
       html += '<button class="row-btn" data-act="restart"><span>إعادة العملية من الصفر<span class="code">RESTART</span></span><small></small></button>';
@@ -901,6 +948,7 @@
 
   function openPanel(name) {
     if (openPanelName === name) { closePanel(); return; }
+    if (pcMode) { pcClearKeys(); pcExitLock(); } /* panels = free mouse */
     if (openPanelName === 'pause' && name !== 'pause') sim.setPaused(false);
     openPanelName = name;
     $('#sheet-title').innerHTML = PANEL_TITLES[name][0] + '<small>' + PANEL_TITLES[name][1] + '</small>';
@@ -919,6 +967,7 @@
     $('#sheet').hidden = true;
     $('#sheet-scrim').hidden = true;
     document.querySelectorAll('#command-bar button, #btn-settings').forEach(function (b) { b.classList.remove('active'); });
+    if (pcMode) pcRefreshPrompt(); /* click canvas to re-lock */
   }
   /* v7 MULTITOUCH root cause (Nabil: «ليش ما اقدر اضغط جلوس و انا
      امشي في نفس الوقت»): compatibility click/mouse events fire ONLY
@@ -992,12 +1041,18 @@
       var gpval = $('#gyro-sens-pitch-val');
       if (gpval) gpval.textContent = settings.gyroSensPitch.toFixed(2) + '×';
       save();
+    } else if (ev.target.id === 'mouse-sens-slider') {
+      settings.mouseSens = Math.max(0.2, Math.min(3, +ev.target.value || 1));
+      var mval = $('#mouse-sens-val');
+      if (mval) mval.textContent = settings.mouseSens.toFixed(2) + '×';
+      save(); /* live-applies to pointer-lock look immediately */
     } else if (ev.target.id === 'fov-slider') {
-      settings.fov = Math.max(70, Math.min(100, +ev.target.value || 84));
-      camera.fov = settings.fov;
+      if (pcMode) settings.pcFov = Math.max(70, Math.min(100, +ev.target.value || 75));
+      else settings.fov = Math.max(70, Math.min(100, +ev.target.value || 84));
+      camera.fov = pcMode ? settings.pcFov : settings.fov;
       camera.updateProjectionMatrix(); /* live, crosshair stays centre */
       var fval = $('#fov-val');
-      if (fval) fval.textContent = settings.fov.toFixed(0) + '°';
+      if (fval) fval.textContent = camera.fov.toFixed(0) + '°';
       save();
     }
   });
@@ -1037,7 +1092,22 @@
     var act = btn.dataset.act;
     click();
     if (act === 'face') { faceWalkDirection(); closePanel(); }
-    else if (act === 'layout') { closePanel(); startLayoutEditor(); }
+    else if (act === 'layout') { if (!pcMode) { closePanel(); startLayoutEditor(); } }
+    else if (act === 'input-mode') {
+      settings.inputMode = settings.inputMode === 'auto' ? 'pc'
+        : settings.inputMode === 'pc' ? 'phone' : 'auto';
+      save();
+      toast('وضع التحكم: ' + (settings.inputMode === 'pc' ? 'بيسي'
+        : settings.inputMode === 'phone' ? 'هاتف' : 'تلقائي') + ' — إعادة تحميل…');
+      setTimeout(function () {
+        location.href = location.pathname; /* drop ?pc=/?phone=, apply saved */
+      }, 350);
+    }
+    else if (act === 'mouse-inv-y') {
+      settings.mouseInvertY = !settings.mouseInvertY;
+      save(); renderPanel('pause');
+      toast('عكس الماوس عموديًا: ' + (settings.mouseInvertY ? 'يعمل' : 'متوقف'));
+    }
     else if (act === 'tutorial') { closePanel(); showTutorial(); }
     else if (act === 'inspect') { setInspect(!inspect.on); closePanel(); }
     else if (act === 'halt') { sim.halt(); renderPanel('command'); }
@@ -1047,6 +1117,7 @@
     else if (act === 'return') { sim.returnToStart(); refreshPathLine(); closePanel(); }
     else if (act === 'unpause') { closePanel(); }
     else if (act === 'gyro') {
+      if (pcMode) return; /* gyro is phone-only, never in PC mode */
       settings.gyroOn = !settings.gyroOn;
       save();
       if (settings.gyroOn) enableGyro(); else { gyroStop(); toast('توقف الجيروسكوب'); }
@@ -1104,7 +1175,8 @@
     pendingDest = { x: x, z: z, distance: plan.distance };
     previewMarker.position.set(x, L.groundHeightAt(x, z), z);
     previewMarker.visible = true;
-    $('#confirm-label').textContent = 'الوجهة: ' + plan.distance.toFixed(0) + 'م';
+    $('#confirm-label').textContent = 'الوجهة: ' + plan.distance.toFixed(0) + 'م' +
+      (pcMode ? ' — Enter للتأكيد' : '');
     $('#confirm-chip').hidden = false;
     refreshHint();
     return plan;
@@ -1247,6 +1319,7 @@
   var drag = null;
   var lastTapDebug = null;
   canvas.addEventListener('pointerdown', function (ev) {
+    if (pcMode && !inspect.on) return; /* PC: pointer lock, never drag-look */
     if (drag) return; /* second finger may be on the joystick */
     drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, t: performance.now(), moved: 0 };
     gyro.rebase = true; /* touch wins; gyro re-baselines after drag */
@@ -1339,7 +1412,7 @@
     refreshHint();
   }
   joyEl.addEventListener('pointerdown', function (ev) {
-    if (joy.id !== null || !started || openPanelName || layoutEdit.on) return;
+    if (pcMode || joy.id !== null || !started || openPanelName || layoutEdit.on) return;
     joy.id = ev.pointerId;
     joyEl.classList.add('active');
     try { joyEl.setPointerCapture(ev.pointerId); } catch (e) {}
@@ -1430,6 +1503,7 @@
     $('#layout-sel').textContent = it.name + ' · ' + sc.toFixed(1) + '×';
   }
   function startLayoutEditor() {
+    if (pcMode) return; /* layout editor is phone-only */
     layoutEdit.on = true;
     layoutEdit.work = settings.layout
       ? JSON.parse(JSON.stringify(settings.layout)) : snapshotLayout();
@@ -1547,6 +1621,7 @@
     if (openPanelName === 'pause') renderPanel('pause');
   }
   function enableGyro() {
+    if (pcMode) return; /* gyro never runs in PC mode */
     if (typeof window.DeviceOrientationEvent === 'undefined') {
       gyroUnavailable('الجيروسكوب غير متاح في هذا المتصفح — النظر بالإصبع يعمل كالمعتاد');
       return;
@@ -1562,6 +1637,266 @@
       gyroStart();
       toast('الجيروسكوب يعمل — حرّك هاتفك للنظر');
     }
+  }
+
+
+  /* ---------------- v11 PC MODE: mouse + keyboard --------------------
+     Registered ONLY in PC mode — phone mode has zero PC listeners.
+     Real PC FPS conventions: click = Pointer Lock mouse look (raw
+     movementX/Y), WASD-position cluster (ZQSD labels on AZERTY via
+     e.code + layout map), Shift run, C crouch toggle (Ctrl avoided:
+     Ctrl+Z/W are browser shortcuts and forward is Z on AZERTY),
+     Alt hold / CapsLock toggle slow walk, panel keys, H help.
+     Space is deliberately unbound: no fake jump. */
+  var pcKeys = { forward: false, back: false, left: false, right: false };
+  var pcRun = false, pcSlowHold = false, pcSlowToggle = false;
+  var pcCrouchToggle = false, pcLocked = false, pcLockWanted = false;
+  var pcMoveLabels = { forward: 'W', left: 'A', back: 'S', right: 'D' };
+  function pcSlow() { return pcSlowHold || pcSlowToggle; }
+  function pcApplyMove() {
+    if (!pcMode) return;
+    var v = L.pcMoveVector(pcKeys,
+      { run: pcRun, slow: pcSlow(), crouched: sim.crouched });
+    sim.setManual(v.x, v.z, 'pc');
+    drainEvents(); refreshPathLine(); refreshHint();
+  }
+  function pcClearKeys() {
+    pcKeys.forward = pcKeys.back = pcKeys.left = pcKeys.right = false;
+    pcRun = false; pcSlowHold = false;
+    if (started && sim.mode === 'manual') sim.setManual(0, 0, 'pc');
+    refreshHint();
+  }
+  function pcSyncCrouch() {
+    sim.setCrouch(pcCrouchToggle);
+    syncCrouchButton(); drainEvents(); refreshHint(); save();
+    pcApplyMove(); /* speed cap changes with crouch */
+  }
+  function pcRefreshPrompt() {
+    var el = $('#pc-lock-prompt');
+    if (!el) return;
+    el.hidden = !(pcMode && started && !pcLocked && !openPanelName &&
+      !inspect.on && $('#tutorial').hidden && $('#report').hidden);
+  }
+  function pcExitLock() {
+    pcLockWanted = false;
+    if (document.pointerLockElement) {
+      try { document.exitPointerLock(); } catch (e) {}
+    }
+    pcLocked = false;
+    pcRefreshPrompt();
+  }
+  function pcRequestLock() {
+    if (!pcMode || !started || openPanelName || inspect.on) return;
+    if (document.pointerLockElement === canvas) return;
+    pcLockWanted = true;
+    try {
+      var r = canvas.requestPointerLock({ unadjustedMovement: true });
+      if (r && r.catch) r.catch(function () {
+        try {
+          var r2 = canvas.requestPointerLock();
+          if (r2 && r2.catch) r2.catch(function () { pcLockFailed(); });
+        } catch (e2) { pcLockFailed(); }
+      });
+    } catch (e) {
+      try {
+        var r3 = canvas.requestPointerLock();
+        if (r3 && r3.catch) r3.catch(function () { pcLockFailed(); });
+      } catch (e3) { pcLockFailed(); }
+    }
+  }
+  function pcLockFailed() {
+    pcLockWanted = false; pcLocked = false;
+    toast('تعذّر قفل الماوس في هذا المتصفح — انقر على الشاشة للمحاولة من جديد', 4200);
+    pcRefreshPrompt();
+  }
+  function pcMouseLook(dx, dy) {
+    var d = L.mouseLookDelta(dx, dy, settings.mouseSens, settings.mouseInvertY);
+    lookAnim = null;
+    look.yaw += d.dyaw;
+    look.pitch = Math.max(-1.40, Math.min(1.22, look.pitch + d.dpitch));
+  }
+  function pcGroundPointCentre() {
+    var ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(0, 0), camera);
+    if (ray.ray.direction.y >= -0.02) return null;
+    var t = -ray.ray.origin.y / ray.ray.direction.y;
+    if (!(t > 0 && t < 160)) return null;
+    var hit = ray.ray.origin.clone()
+      .add(ray.ray.direction.clone().multiplyScalar(t));
+    return { x: hit.x, z: hit.z };
+  }
+  function pcConfirmPending() {
+    if (!pendingDest) return false;
+    var d = pendingDest;
+    clearPendingDest(); click();
+    issueMove(d.x, d.z, 'نقطة محددة');
+    return true;
+  }
+  if (pcMode) {
+    if (navigator.keyboard && navigator.keyboard.getLayoutMap) {
+      navigator.keyboard.getLayoutMap().then(function (map) {
+        [['KeyW', 'forward'], ['KeyA', 'left'],
+         ['KeyS', 'back'], ['KeyD', 'right']].forEach(function (pair) {
+          var label = map.get(pair[0]);
+          if (label) pcMoveLabels[pair[1]] = label.toUpperCase();
+        });
+        pcApplyKeyLabels();
+      }).catch(function () {});
+    }
+    document.addEventListener('pointerlockchange', function () {
+      pcLocked = document.pointerLockElement === canvas;
+      if (!pcLocked) pcLockWanted = false;
+      pcRefreshPrompt(); refreshHint();
+    });
+    document.addEventListener('pointerlockerror', function () { pcLockFailed(); });
+    document.addEventListener('mousemove', function (ev) {
+      if (!pcLocked || !started || openPanelName || inspect.on) return;
+      pcMouseLook(ev.movementX || 0, ev.movementY || 0);
+    });
+    canvas.addEventListener('mousedown', function (ev) {
+      if (!started || openPanelName || inspect.on) return;
+      if (!pcLocked) { if (ev.button === 0) pcRequestLock(); return; }
+      if (ev.button === 0) {
+        var hit = pcGroundPointCentre();
+        if (hit) setPendingDest(hit.x, hit.z);
+        else toast('وجّه نظرك للأرض أولًا لتحديد وجهة', 2600);
+      } else if (ev.button === 2) {
+        if (pendingDest) { clearPendingDest(); click(); }
+      }
+    });
+    $('#pc-lock-prompt').addEventListener('mousedown', function (ev) {
+      ev.preventDefault(); pcRequestLock();
+    });
+    document.addEventListener('contextmenu', function (ev) {
+      if (started) ev.preventDefault();
+    });
+    document.addEventListener('wheel', function (ev) {
+      if (!started || openPanelName || inspect.on || !pcLocked) return;
+      ev.preventDefault();
+      settings.pcFov = Math.max(70, Math.min(100,
+        settings.pcFov + (ev.deltaY < 0 ? 2 : -2)));
+      camera.fov = settings.pcFov;
+      camera.updateProjectionMatrix();
+      save();
+      toast('توسيع الرؤية: ' + settings.pcFov.toFixed(0) + '°', 1200);
+    }, { passive: false });
+    window.addEventListener('blur', pcClearKeys);
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) pcClearKeys();
+    });
+    document.addEventListener('keydown', function (ev) {
+      var act = L.pcKeyAction(ev.code, ev.key);
+      var typing = ev.target && (ev.target.tagName === 'INPUT' &&
+        ev.target.type !== 'range');
+      if (typing) return;
+      if (!started) {
+        if (act === 'confirm' || ev.code === 'Space') {
+          ev.preventDefault(); startGame();
+        }
+        return;
+      }
+      if (!$('#tutorial').hidden) {
+        if (act === 'confirm' || act === 'escape' || act === 'help' ||
+            ev.code === 'Space') {
+          ev.preventDefault(); $('#btn-tutorial-done').click();
+        }
+        return;
+      }
+      if (!$('#report').hidden) {
+        if (act === 'escape' || act === 'confirm') {
+          ev.preventDefault(); $('#report').hidden = true; pcRefreshPrompt();
+        }
+        return;
+      }
+      var gameKey = act || ev.code === 'Space' ||
+        ev.code.indexOf('Arrow') === 0;
+      if (gameKey) ev.preventDefault();
+      if (!act) return;
+      if (act === 'forward' || act === 'back' ||
+          act === 'left' || act === 'right') {
+        if (openPanelName || inspect.on) return;
+        if (!pcKeys[act]) { pcKeys[act] = true; pcApplyMove(); }
+        return;
+      }
+      if (act === 'run') {
+        if (openPanelName || inspect.on) return;
+        if (!pcRun) { pcRun = true; pcApplyMove(); }
+        return;
+      }
+      if (act === 'slow') {
+        if (openPanelName || inspect.on) return;
+        if (!pcSlowHold) { pcSlowHold = true; pcApplyMove(); }
+        return;
+      }
+      if (ev.repeat) return;
+      if (act === 'slow-toggle') {
+        pcSlowToggle = !pcSlowToggle;
+        toast('المشي البطيء: ' + (pcSlowToggle ? 'يعمل' : 'متوقف'), 1600);
+        pcApplyMove();
+      } else if (act === 'crouch') {
+        if (openPanelName || inspect.on) return;
+        pcCrouchToggle = !pcCrouchToggle;
+        click(); pcSyncCrouch();
+      } else if (act === 'confirm') {
+        if (pendingDest && !openPanelName) pcConfirmPending();
+      } else if (act === 'cancel') {
+        if (pendingDest) { clearPendingDest(); click(); }
+      } else if (act === 'escape') {
+        if (inspect.on) { setInspect(false); pcRefreshPrompt(); }
+        else if (openPanelName) closePanel();
+        else if (!pcLocked) openPanel('pause');
+      } else if (act === 'help') {
+        pcClearKeys(); pcExitLock(); closePanel(); showTutorial();
+      } else if (['team', 'command', 'move', 'map', 'objectives',
+                  'comms', 'pause'].indexOf(act) >= 0) {
+        openPanel(act);
+      }
+    });
+    document.addEventListener('keyup', function (ev) {
+      var act = L.pcKeyAction(ev.code, ev.key);
+      if (!act) return;
+      if (act === 'forward' || act === 'back' ||
+          act === 'left' || act === 'right') {
+        if (pcKeys[act]) { pcKeys[act] = false; pcApplyMove(); }
+      } else if (act === 'run') {
+        if (pcRun) { pcRun = false; pcApplyMove(); }
+      } else if (act === 'slow') {
+        if (pcSlowHold) { pcSlowHold = false; pcApplyMove(); }
+      }
+    });
+  }
+  function pcApplyKeyLabels() {
+    var order = pcMoveLabels.forward + ' ' + pcMoveLabels.left + ' ' +
+      pcMoveLabels.back + ' ' + pcMoveLabels.right;
+    var el = $('#pc-move-keys'); if (el) el.textContent = order;
+    [['#kb-fwd', 'forward'], ['#kb-left', 'left'],
+     ['#kb-back', 'back'], ['#kb-right', 'right']].forEach(function (pair) {
+      var k = $(pair[0]); if (k) k.textContent = pcMoveLabels[pair[1]];
+    });
+  }
+  function pcHelpHTML() {
+    var mv = pcMoveLabels;
+    function row(k, ar) {
+      return '<div><kbd>' + k + '</kbd><span>' + ar + '</span></div>';
+    }
+    return '<div class="pc-help-grid">' +
+      row(mv.forward + mv.left + mv.back + mv.right + ' / الأسهم', 'الحركة') +
+      row('الماوس', 'النظر (انقر لقفل الماوس)') +
+      row('Shift', 'الركض (للأمام)') +
+      row('C', 'الجلوس / الوقوف') +
+      row('Alt / Caps', 'مشي بطيء') +
+      row('نقر أيسر', 'تحديد وجهة عند علامة التصويب') +
+      row('Enter', 'تأكيد الوجهة') +
+      row('نقر أيمن', 'إلغاء الوجهة') +
+      row('F', 'قائمة التحرك') + row('M', 'الخريطة') +
+      row('G', 'الأوامر') + row('T', 'الفريق') +
+      row('O / Tab', 'الأهداف') + row('B', 'الاتصال') +
+      row('P / Esc', 'الإعدادات') + row('H', 'هذه القائمة') +
+      row('عجلة الماوس', 'توسيع الرؤية') +
+      row('Esc', 'تحرير الماوس') +
+      '</div><p class="info-line">على لوحة AZERTY الحركة بـ ' +
+      mv.forward + mv.left + mv.back + mv.right +
+      ' (نفس أماكن WASD). كل مفتاح هنا يعمل فعليًا.</p>';
   }
 
   /* ---------------- Compass + HUD ------------------------------------- */
@@ -1657,25 +1992,48 @@
   };
   function hintText() {
     if (!started) return '';
-    if (pendingDest) return 'حددت وجهة — اضغط «اذهب هنا» للتأكيد أو «إلغاء»';
+    if (pendingDest) return pcMode
+      ? 'حددت وجهة — Enter للتأكيد أو النقر الأيمن للإلغاء'
+      : 'حددت وجهة — اضغط «اذهب هنا» للتأكيد أو «إلغاء»';
     if (openPanelName && PANEL_HINTS[openPanelName]) return PANEL_HINTS[openPanelName];
     if (hintFlash && performance.now() < hintFlash.until) return hintFlash.text;
-    if (sim.paused) return 'متوقف مؤقتًا — افتح ترس الإعدادات فوق يسار ثم «استئناف العملية»';
-    if (sim.mode === 'manual')
+    if (sim.paused) return pcMode
+      ? 'متوقف مؤقتًا — P أو Esc للإعدادات ثم «استئناف العملية»'
+      : 'متوقف مؤقتًا — افتح ترس الإعدادات فوق يسار ثم «استئناف العملية»';
+    if (sim.mode === 'manual') {
+      if (pcMode) return sim.crouched
+        ? 'تمشي جالسًا — اترك مفاتيح الحركة للوقوف، وC للقيام'
+        : sim.manual.running
+          ? 'ركض — اترك Shift للمشي'
+          : 'مشي — Shift للركض، وC للجلوس';
       return sim.crouched
         ? 'تمشي جالسًا — اترك العصا للوقوف، و«جلوس» للقيام'
         : sim.manual.running
           ? 'ركض — خفّف دفع العصا للمشي، واتركها للوقوف'
           : 'مشي — ادفع العصا للآخر للركض، واتركها للوقوف';
+    }
     if (sim.mode === 'moving')
       return 'القائد يتحرك' + (sim.crouched ? ' جالسًا' : '') + ' نحو ' +
-        (sim.destination ? sim.destination.name : 'الوجهة') + ' — اسحب للنظر';
-    if (sim.mode === 'halted') return 'القائد متوقف — اضغط «أوامر» ثم «استئناف التحرك»';
-    if (sim.crouched)
-      return 'جالس — العصا للمشي جالسًا، أو «تحرّك» لوجهة، و«جلوس» للوقوف';
-    if (sim.missionDone) return 'اكتملت العملية — تحرّك بحرية بـ«تحرّك» أو أعد من «الأهداف»';
+        (sim.destination ? sim.destination.name : 'الوجهة') +
+        (pcMode ? ' — حرّك الماوس للنظر، وأي مفتاح حركة يلغي الأمر'
+                : ' — اسحب للنظر');
+    if (sim.mode === 'halted') return pcMode
+      ? 'القائد متوقف — G ثم «استئناف التحرك»'
+      : 'القائد متوقف — اضغط «أوامر» ثم «استئناف التحرك»';
+    if (sim.crouched) return pcMode
+      ? 'جالس — مفاتيح الحركة للمشي جالسًا، وC للوقوف'
+      : 'جالس — العصا للمشي جالسًا، أو «تحرّك» لوجهة، و«جلوس» للوقوف';
+    if (sim.missionDone) return pcMode
+      ? 'اكتملت العملية — F لوجهة جديدة أو أعد من الأهداف O'
+      : 'اكتملت العملية — تحرّك بحرية بـ«تحرّك» أو أعد من «الأهداف»';
     var obj = sim.currentObjective();
-    return '«تحرّك» لوجهة، أو العصا اليسرى (ادفعها للآخر للركض)، و«جلوس» تحت يمين';
+    if (pcMode && !pcLocked) return 'انقر للتحكم بالماوس — ' +
+      pcMoveLabels.forward + pcMoveLabels.left + pcMoveLabels.back +
+      pcMoveLabels.right + ' للحركة وH لكل المفاتيح';
+    return pcMode
+      ? pcMoveLabels.forward + pcMoveLabels.left + pcMoveLabels.back +
+        pcMoveLabels.right + ' للحركة، Shift ركض، نقر أيسر لوجهة، F للقائمة'
+      : '«تحرّك» لوجهة، أو العصا اليسرى (ادفعها للآخر للركض)، و«جلوس» تحت يمين';
   }
   function refreshHint() {
     var el = $('#hint');
@@ -1684,11 +2042,21 @@
     var t = hintText();
     if ($('#hint-text').textContent !== t) $('#hint-text').textContent = t;
   }
-  function showTutorial() { $('#tutorial').hidden = false; }
+  function showTutorial() {
+    if (pcMode) {
+      var card = $('#tutorial .tut-card');
+      card.querySelector('.brief-logo').textContent = 'المفاتيح والتحكم — بيسي';
+      card.querySelector('.tut-steps').innerHTML = pcHelpHTML();
+      $('#btn-tutorial-done').textContent = 'فهمت، ابدأ';
+    }
+    $('#tutorial').hidden = false;
+    if (pcMode) pcRefreshPrompt();
+  }
   $('#btn-tutorial-done').addEventListener('click', function () {
     $('#tutorial').hidden = true;
     settings.tutorialSeen = true;
     save(); click(); refreshHint();
+    if (pcMode) pcRefreshPrompt();
   });
 
   /* ---------------- Events from simulation ---------------------------- */
@@ -1752,19 +2120,32 @@
     $('#hud').hidden = false;
     $('#command-bar').hidden = false;
     $('#crosshair').hidden = false;
-    $('#joystick').hidden = false;
-    $('#btn-crouch').hidden = false;
+    if (pcMode) {
+      $('#pc-keybar').hidden = false;
+    } else {
+      $('#joystick').hidden = false;
+      $('#btn-crouch').hidden = false;
+    }
     $('#btn-settings').hidden = false;
     syncCrouchButton();
-    applyLayout(settings.layout);
+    if (!pcMode) applyLayout(settings.layout);
     refreshHint();
     if (!settings.tutorialSeen) showTutorial();
     ensureAudio(); click();
-    if (settings.gyroOn) enableGyro(); /* start tap = permission gesture */
-    sim.emit('info', 'العملية بدأت — القائد في الميدان. اختر وجهة من MOVE أو الخريطة أو انقر على الأرض');
+    if (settings.gyroOn && !pcMode) enableGyro();
+    if (pcMode) pcRefreshPrompt();
+    sim.emit('info', pcMode
+      ? 'العملية بدأت — انقر للتحكم بالماوس، أو F لوجهة، أو M للخريطة'
+      : 'العملية بدأت — القائد في الميدان. اختر وجهة من MOVE أو الخريطة أو انقر على الأرض');
     drainEvents();
   }
   $('#btn-start').addEventListener('click', startGame);
+  if (pcMode) {
+    var briefRows = document.querySelectorAll('#briefing .brief-rows > div b');
+    if (briefRows[3]) briefRows[3].textContent =
+      'ماوس وكيبورد: انقر لقفل الماوس، WASD/ZQSD للحركة، Shift ركض، C جلوس، H للمفاتيح';
+    pcApplyKeyLabels();
+  }
 
   /* ---------------- Main loop ----------------------------------------- */
   var lastT = performance.now(), hudAt = 0, saveAt = 0;
@@ -1911,6 +2292,8 @@
     orderMove: issueMove,
     openPanel: openPanel,
     closePanel: closePanel,
+    pcMouseLook: pcMouseLook, pcRequestLock: pcRequestLock,
+    pcClearKeys: pcClearKeys,
     look: look,
     setInspect: setInspect,
     gait: gait, character: character, physics: physics,
@@ -1938,6 +2321,12 @@
                   zone: sim.manual.zone, running: sim.manual.running,
                   targetSpeed: sim.manual.targetSpeed },
         layout: settings.layout, layoutEditing: layoutEdit.on,
+        inputMode: inputMode, pcMode: pcMode, pcLocked: pcLocked,
+        pcKeys: { forward: pcKeys.forward, back: pcKeys.back,
+          left: pcKeys.left, right: pcKeys.right, run: pcRun,
+          slow: pcSlow(), crouchToggle: pcCrouchToggle },
+        mouseSens: settings.mouseSens, mouseInvertY: settings.mouseInvertY,
+        pcMoveLabels: pcMoveLabels,
         bob: gait.bob, duty: gait.duty, stride: gait.stride,
         renderX: renderPosCur.x, renderY: renderPosCur.y, renderZ: renderPosCur.z,
         simAlpha: simAlpha, renderYaw: renderLook.yaw, renderPitch: renderLook.pitch,

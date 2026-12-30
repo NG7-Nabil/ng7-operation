@@ -4,7 +4,7 @@
    published update reaches the phone on next open instead of being
    trapped behind the old cache until a manual refresh; icons/vendor
    stay cache-first. Offline still works from cache. */
-const CACHE = 'ng7-operation-v10';
+const CACHE = 'ng7-operation-v11';
 const ASSETS = [
   '.', 'index.html', 'styles.css', 'app.js', 'logic.js',
   'vendor/three.min.js', 'vendor/cannon-es.js', 'physics.js', 'gait.js',
